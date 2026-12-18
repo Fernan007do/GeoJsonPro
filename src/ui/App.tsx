@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'preact/hooks';
 import { signal } from '@preact/signals';
 import { mountMap } from '../map/mapView';
-import { mergeSelected } from '../map/actions';
+import { mergeSelected, downloadVisibleStreets } from '../map/actions';
 import { busy, deleteSelected, loaded, project, redo, selection, tool, undo } from '../state/store';
 import { Toolbar } from './Toolbar';
 import { Sidebar } from './Sidebar';
@@ -61,6 +61,7 @@ function onKey(e: KeyboardEvent) {
   else if (k === 'p') tool.value = 'polygon';
   else if (k === 'l') tool.value = 'cutline';
   else if (k === 'u') mergeSelected();
+  else if (k === 'd') downloadVisibleStreets();
   else if (e.key === 'Delete' || e.key === 'Backspace') {
     e.preventDefault();
     deleteSelected();

@@ -3,7 +3,7 @@ import type { LineString, MultiPolygon, Polygon } from 'geojson';
 import { blockFromLines } from '../geo/blockFromLines';
 import { mergePolygons, subtractExisting } from '../geo/ops';
 import { roundGeometry } from '../geo/round';
-import { fetchLinesAround, OverpassError } from '../services/overpass';
+import { fetchLinesAround, OverpassError, prefetchArea } from '../services/overpass';
 import {
   addCutLine,
   addFeature,
@@ -16,7 +16,7 @@ import {
   toast,
 } from '../state/store';
 import { TERRITORY_KEY, newId, type PolyFeature, type Props } from '../state/types';
-import { fitBBox } from './mapView';
+import { fitBBox, getMap } from './mapView';
 
 /** Margen de búsqueda alrededor de la celda (grados): ~330 m y luego ~880 m. */
 const MARGINS = [0.003, 0.008];
@@ -86,6 +86,7 @@ async function computeBlock(click: [number, number]): Promise<Polygon | MultiPol
       cutLines,
       dataBBox: data.bbox,
       shrinkMeters: s.shrinkMeters,
+      cutShrinkMeters: s.cutShrinkMeters,
       simplifyMeters: s.simplifyMeters,
     });
     if (r.ok) {
@@ -157,4 +158,31 @@ export function zoomToSelection() {
 export function areaLabel(fs: PolyFeature[]): string {
   const a = fs.reduce((s, f) => s + area(f), 0);
   return a >= 10000 ? `${(a / 10000).toFixed(2)} ha` : `${Math.round(a)} m²`;
+}
+
+/**
+ * Baja de una vez las calles de todo lo que se ve en el mapa (con un pequeño
+ * margen), así después cada manzana de esa zona sale al instante.
+ */
+export async function downloadVisibleStreets() {
+  const map = getMap();
+  if (!map || busy.value) return;
+  const b = map.getBounds();
+  const m = 0.004; // margen para que las manzanas del borde también se cierren
+  const bbox: [number, number, number, number] = [b.getWest() - m, b.getSouth() - m, b.getEast() + m, b.getNorth() + m];
+  busy.value = 'Descargando calles…';
+  try {
+    const r = await prefetchArea(bbox, project.value.settings.highways, (msg) => (busy.value = msg));
+    toast(
+      r.downloaded === 0
+        ? 'Las calles de esta zona ya estaban descargadas. Las manzanas salen al instante.'
+        : 'Listo: calles descargadas. Las manzanas de esta zona ahora salen al instante (por 7 días).',
+      'ok',
+      6000,
+    );
+  } catch (e) {
+    toast(e instanceof OverpassError ? e.message : `Error inesperado: ${(e as Error).message}`, 'error');
+  } finally {
+    busy.value = null;
+  }
 }

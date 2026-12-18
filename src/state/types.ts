@@ -12,6 +12,8 @@ export interface ProjectSettings {
   defaultKeys: string[];
   /** Cuánto se encoge la manzana desde el eje de la calle (m). */
   shrinkMeters: number;
+  /** Cuánto encoger desde las líneas de corte (más fino que una calle). */
+  cutShrinkMeters: number;
   /** Versión de los ajustes, para migrar valores por defecto viejos. */
   v?: number;
   simplifyMeters: number;
@@ -47,6 +49,7 @@ export function defaultSettings(): ProjectSettings {
   return {
     defaultKeys: [TERRITORY_KEY, BLOCK_KEY, 'notas'],
     shrinkMeters: 2,
+    cutShrinkMeters: 1,
     v: 2,
     simplifyMeters: 0.5,
     highways: [...DEFAULT_HIGHWAYS],

@@ -1,7 +1,7 @@
-import { area, booleanPointInPolygon, buffer, simplify } from '@turf/turf';
+import { area, booleanPointInPolygon, buffer, difference, featureCollection, simplify } from '@turf/turf';
 import type { Feature, MultiPolygon, Polygon, Position } from 'geojson';
 import { makeLocalProjection, METERS_PER_DEG_LAT, type XY } from './localProjection';
-import { extendDangles, nodeLines } from './noding';
+import { closestOnSegment, extendDangles, nodeLines } from './noding';
 import { pointInRing, polygonize, signedArea } from './polygonize';
 import { roundGeometry } from './round';
 
@@ -16,6 +16,8 @@ export interface BlockInput {
   /** Recuadro cubierto por los datos descargados. */
   dataBBox: BBox;
   shrinkMeters: number;
+  /** Cuánto encoger del lado de las líneas de corte (por defecto, igual que shrinkMeters). */
+  cutShrinkMeters?: number;
   simplifyMeters: number;
   /** Tolerancia para enganchar extremos de líneas de corte (m). */
   cutLineSnapMeters?: number;
@@ -79,8 +81,11 @@ export function blockFromLines(input: BlockInput): BlockResult {
     geometry: { type: 'Polygon', coordinates: [ringLL] },
   };
 
-  let shrunk: Feature<Polygon | MultiPolygon> | undefined = face;
-  if (input.shrinkMeters > 0) {
+  const cutShrink = input.cutShrinkMeters ?? input.shrinkMeters;
+  let shrunk: Feature<Polygon | MultiPolygon> | undefined | null = face;
+  if (cutShrink !== input.shrinkMeters && cuts.length > 0) {
+    shrunk = shrinkPerSide(best, cuts, proj, input.shrinkMeters, cutShrink);
+  } else if (input.shrinkMeters > 0) {
     shrunk = buffer(face, -input.shrinkMeters, { units: 'meters' }) as
       | Feature<Polygon | MultiPolygon>
       | undefined;
@@ -108,4 +113,50 @@ export function blockFromLines(input: BlockInput): BlockResult {
   }
   result.geometry = roundGeometry(result.geometry);
   return { ok: true, polygon: result, faceAreaM2: bestArea, areaM2: area(result) };
+}
+
+/**
+ * Encoge la cara con distinta distancia según el lado: `shrink` desde las
+ * calles y `cutShrink` desde las líneas de corte. Resta a la cara una franja
+ * alrededor de cada grupo de lados.
+ */
+function shrinkPerSide(
+  ring: XY[],
+  cuts: XY[][],
+  proj: ReturnType<typeof makeLocalProjection>,
+  shrink: number,
+  cutShrink: number,
+): Feature<Polygon | MultiPolygon> | null {
+  const onCut = (a: XY, b: XY) => {
+    const m: XY = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    for (const c of cuts)
+      for (let i = 0; i + 1 < c.length; i++) if (closestOnSegment(m, c[i], c[i + 1]).dist < 0.01) return true;
+    return false;
+  };
+  const ll = (p: XY) => proj.toLonLat(p[0], p[1]);
+  const streetSides: Position[][] = [];
+  const cutSides: Position[][] = [];
+  const n = ring.length;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % n];
+    if (a[0] === b[0] && a[1] === b[1]) continue;
+    (onCut(a, b) ? cutSides : streetSides).push([ll(a), ll(b)]);
+  }
+
+  const face: Feature<Polygon> = {
+    type: 'Feature',
+    properties: {},
+    geometry: { type: 'Polygon', coordinates: [ring.map(ll)] },
+  };
+  const strips: Feature<Polygon | MultiPolygon>[] = [];
+  const strip = (sides: Position[][], d: number) => {
+    if (sides.length === 0 || d <= 0) return;
+    const b = buffer({ type: 'MultiLineString', coordinates: sides }, d, { units: 'meters', steps: 8 });
+    if (b) strips.push(b as Feature<Polygon | MultiPolygon>);
+  };
+  strip(streetSides, shrink);
+  strip(cutSides, cutShrink);
+  if (strips.length === 0) return face;
+  return difference(featureCollection([face, ...strips])) as Feature<Polygon | MultiPolygon> | null;
 }

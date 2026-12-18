@@ -102,6 +102,21 @@ export function SettingsPanel() {
         m
       </label>
       <label class="field inline">
+        Encoger desde las líneas de corte
+        <input
+          type="number"
+          min="0"
+          max="30"
+          step="0.5"
+          value={s.cutShrinkMeters}
+          onChange={(e) => {
+            const v = num(e, 0, 30);
+            if (v !== null) updateSettings({ cutShrinkMeters: v });
+          }}
+        />
+        m
+      </label>
+      <label class="field inline">
         Simplificar
         <input
           type="number"

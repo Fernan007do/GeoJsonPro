@@ -105,3 +105,50 @@ export function cellQuery(lon: number, lat: number, marginDeg: number): { key: s
     ],
   };
 }
+
+/** Tamaño de los "mosaicos" que se descargan con «Descargar calles de lo que veo» (~3 km). */
+export const TILE_DEG = 0.03;
+
+/** Índices de los mosaicos alineados a la grilla que tocan un bbox. */
+export function tilesForBBox(b: BBox): { key: string; bbox: BBox }[] {
+  const r = (x: number) => Math.round(x * 1e6) / 1e6;
+  const eps = 1e-9;
+  const x0 = Math.floor(b[0] / TILE_DEG);
+  const x1 = Math.floor((b[2] - eps) / TILE_DEG);
+  const y0 = Math.floor(b[1] / TILE_DEG);
+  const y1 = Math.floor((b[3] - eps) / TILE_DEG);
+  const out: { key: string; bbox: BBox }[] = [];
+  for (let x = x0; x <= x1; x++)
+    for (let y = y0; y <= y1; y++)
+      out.push({
+        key: `${x},${y}`,
+        bbox: [r(x * TILE_DEG), r(y * TILE_DEG), r((x + 1) * TILE_DEG), r((y + 1) * TILE_DEG)],
+      });
+  return out;
+}
+
+/**
+ * Junta las líneas de varios mosaicos que tocan un bbox, sin repetir
+ * (una calle que cruza el borde entre mosaicos viene en los dos).
+ */
+export function linesInBBox(groups: Position[][][], b: BBox): Position[][] {
+  const seen = new Set<string>();
+  const out: Position[][] = [];
+  for (const lines of groups) {
+    for (const line of lines) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const [x, y] of line) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      if (maxX < b[0] || minX > b[2] || maxY < b[1] || minY > b[3]) continue;
+      const key = line.map((p) => `${p[0]},${p[1]}`).join(';');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(line);
+    }
+  }
+  return out;
+}

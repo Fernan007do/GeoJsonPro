@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { area, booleanIntersects, booleanPointInPolygon } from '@turf/turf';
-import type { Position } from 'geojson';
+import type { Polygon, Position } from 'geojson';
 import fixture from '../fixtures/overpass-mina-clavero.json';
 import { blockFromLines, type BBox } from '../../src/geo/blockFromLines';
 import { makeLocalProjection } from '../../src/geo/localProjection';
@@ -9,6 +9,7 @@ import { DEFAULT_HIGHWAYS, parseOverpass } from '../../src/services/overpassPars
 // Grilla sintética de calles cada 100 m alrededor de (-65, -31.7).
 const proj = makeLocalProjection(-65, -31.7);
 const ll = (x: number, y: number): Position => proj.toLonLat(x, y);
+const toLocal = (lon: number, lat: number) => proj.toXY(lon, lat);
 const gridLines: Position[][] = [];
 for (const v of [-100, 0, 100, 200]) {
   gridLines.push([ll(v, -150), ll(v, 250)]);
@@ -36,6 +37,24 @@ describe('blockFromLines (grilla sintética)', () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.faceAreaM2).toBeCloseTo(5000, -1);
+  });
+
+  test('del lado de la línea de corte encoge menos que del lado de la calle', () => {
+    const click = ll(25, 50) as [number, number];
+    const cut = [ll(50, 3), ll(50, 97)];
+    const r = blockFromLines({
+      click, lines: gridLines, cutLines: [cut], dataBBox: bigBBox,
+      shrinkMeters: 2, cutShrinkMeters: 0.5, simplifyMeters: 0,
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const ring = (r.polygon.geometry as Polygon).coordinates[0];
+    const xs = ring.map(([lon, lat]) => toLocal(lon, lat)[0]);
+    const ys = ring.map(([lon, lat]) => toLocal(lon, lat)[1]);
+    expect(Math.min(...xs)).toBeCloseTo(2, 1); // calle del oeste: 2 m
+    expect(Math.max(...xs)).toBeCloseTo(49.5, 1); // línea de corte: 0,5 m
+    expect(Math.min(...ys)).toBeCloseTo(2, 1);
+    expect(Math.max(...ys)).toBeCloseTo(98, 1);
   });
 
   test('sin cara cerrada → no-face', () => {

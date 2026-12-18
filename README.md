@@ -35,7 +35,7 @@ nuevo y numera las manzanas solas.
    alrededor del clic (con caché de 7 días en el navegador, varios servidores y reintentos).
 2. Nodifica las líneas (incluidas las líneas de corte), arma las caras cerradas y toma la
    más chica que contiene el clic.
-3. La encoge (2 m por defecto) para que siga la vereda, y la simplifica.
+3. La encoge (2 m por defecto desde las calles y 1 m desde las líneas de corte; los dos se ajustan en Ajustes), y la simplifica.
 4. Si no encuentra una cara cerrada, amplía la búsqueda una vez; si tampoco, avisa.
 
 Si hay una capa de referencia importada (Ajustes → Capa de referencia), el clic copia el

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import fixture from '../fixtures/overpass-mina-clavero.json';
-import { buildOverpassQuery, cellQuery, DEFAULT_HIGHWAYS, parseOverpass } from '../../src/services/overpassParse';
+import { buildOverpassQuery, cellQuery, DEFAULT_HIGHWAYS, linesInBBox, parseOverpass, TILE_DEG, tilesForBBox } from '../../src/services/overpassParse';
 
 describe('Overpass', () => {
   test('la consulta incluye calles, ríos y vías y usa (sur,oeste,norte,este)', () => {
@@ -35,5 +35,40 @@ describe('Overpass', () => {
     expect(e - -65.0071).toBeGreaterThanOrEqual(0.003);
     expect(-31.7241 - s).toBeGreaterThanOrEqual(0.003);
     expect(n - -31.7241).toBeGreaterThanOrEqual(0.003);
+  });
+});
+
+describe('mosaicos de «Descargar calles»', () => {
+  test('tilesForBBox cubre el bbox con mosaicos alineados', () => {
+    const tiles = tilesForBBox([-65.02, -31.735, -64.995, -31.705]);
+    // lon: -65.02..-64.995 cruza el borde -65.01 → 2 columnas; lat cruza -31.71 → 2 filas
+    expect(tiles.length).toBe(4);
+    for (const t of tiles) expect(t.bbox[2] - t.bbox[0]).toBeCloseTo(TILE_DEG, 6);
+    const union = [
+      Math.min(...tiles.map((t) => t.bbox[0])),
+      Math.min(...tiles.map((t) => t.bbox[1])),
+      Math.max(...tiles.map((t) => t.bbox[2])),
+      Math.max(...tiles.map((t) => t.bbox[3])),
+    ];
+    expect(union[0]).toBeLessThanOrEqual(-65.02);
+    expect(union[1]).toBeLessThanOrEqual(-31.735);
+    expect(union[2]).toBeGreaterThanOrEqual(-64.995);
+    expect(union[3]).toBeGreaterThanOrEqual(-31.705);
+  });
+
+  test('linesInBBox filtra por bbox y quita duplicados entre mosaicos', () => {
+    const a = [[0, 0], [1, 0]];
+    const b = [[5, 5], [6, 5]];
+    const r = linesInBBox([[a, b], [a.map((p) => [...p])]], [-0.5, -0.5, 2, 2]);
+    expect(r).toEqual([a]);
+  });
+
+  test('el fixture real partido en dos mosaicos no pierde ni repite calles', () => {
+    const lines = parseOverpass(fixture as never);
+    const mid = -65.005;
+    const left = lines.filter((l) => l.some((p) => p[0] <= mid));
+    const right = lines.filter((l) => l.some((p) => p[0] >= mid));
+    const merged = linesInBBox([left, right], [-65.012, -31.732, -64.998, -31.718]);
+    expect(merged.length).toBe(lines.length);
   });
 });

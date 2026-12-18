@@ -1,8 +1,9 @@
 import { useRef } from 'preact/hooks';
-import { mergeSelected } from '../map/actions';
+import { downloadVisibleStreets, mergeSelected } from '../map/actions';
 import { fitProject } from '../map/mapView';
 import { ImportError, parseImport } from '../io/geojson';
 import {
+  busy,
   canRedo,
   canUndo,
   commit,
@@ -94,6 +95,16 @@ export function Toolbar() {
         </button>
         <button onClick={redo} disabled={!canRedo.value} title="Rehacer (Ctrl+Y)">
           ↷
+        </button>
+      </div>
+
+      <div class="group">
+        <button
+          onClick={downloadVisibleStreets}
+          disabled={!!busy.value}
+          title="Descargar de una vez las calles de todo lo que se ve en el mapa, para que las manzanas salgan al instante (D)"
+        >
+          ⤓ Descargar calles <kbd>D</kbd>
         </button>
       </div>
 
