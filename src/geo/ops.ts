@@ -1,4 +1,4 @@
-import { area, bbox, buffer, difference, featureCollection, union } from '@turf/turf';
+import { area, bbox, buffer, difference, featureCollection, intersect, union } from '@turf/turf';
 import type { Feature, MultiPolygon, Polygon } from 'geojson';
 import { roundGeometry } from './round';
 
@@ -87,4 +87,22 @@ export function dissolveBy(features: Poly[], key: string, closeGapMeters: number
 /** Orden natural: "2" < "10" < "A". */
 export function compareTerritory(a: string, b: string): number {
   return a.localeCompare(b, 'es', { numeric: true, sensitivity: 'base' });
+}
+
+/**
+ * ¿El polígono recalculado es "la misma manzana" que el viejo? Para polígonos
+ * de versiones anteriores, que no guardan cómo se hicieron: si se parecen
+ * mucho, era una manzana de la herramienta Manzana; si no, se deja como está
+ * (puede ser un polígono libre o editado a mano).
+ */
+export function sameBlock(a: Polygon | MultiPolygon, b: Polygon | MultiPolygon): boolean {
+  const aa = area(a);
+  const ab = area(b);
+  const min = Math.min(aa, ab);
+  if (min <= 0 || Math.max(aa, ab) / min > 3) return false;
+  const inter = intersect(featureCollection([
+    { type: 'Feature', properties: {}, geometry: a },
+    { type: 'Feature', properties: {}, geometry: b },
+  ]));
+  return !!inter && area(inter) / min >= 0.8;
 }

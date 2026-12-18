@@ -144,7 +144,7 @@ export function parseImport(text: string, existingIds: Set<string> = new Set()):
     }
     if (g.type === 'Polygon' || g.type === 'MultiPolygon') {
       if (props[KIND_KEY] === 'manzana') delete props[KIND_KEY];
-      result.polygons.push({ type: 'Feature', id: takeId(f.id), properties: props, geometry: roundGeometry(g) });
+      result.polygons.push({ type: 'Feature', id: takeId(f.id), properties: props, geometry: roundGeometry(g), origin: 'manual' });
     } else if (g.type === 'LineString' || g.type === 'MultiLineString') {
       if (props[KIND_KEY] === 'linea_de_corte') delete props[KIND_KEY];
       const parts = g.type === 'LineString' ? [g.coordinates] : g.coordinates;

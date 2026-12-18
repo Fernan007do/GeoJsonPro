@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { area } from '@turf/turf';
 import type { Feature, Polygon } from 'geojson';
-import { compareTerritory, dissolveBy, mergePolygons, subtractExisting } from '../../src/geo/ops';
+import { compareTerritory, dissolveBy, mergePolygons, sameBlock, subtractExisting } from '../../src/geo/ops';
 import { territoryColor, NO_TERRITORY_COLOR } from '../../src/geo/colors';
 import { territoryLabels } from '../../src/geo/labels';
 import { makeLocalProjection } from '../../src/geo/localProjection';
@@ -77,5 +77,22 @@ describe('utilidades', () => {
     const [x] = proj.toXY(...(labels[0].geometry.coordinates as [number, number]));
     expect(x).toBeGreaterThan(100);
     expect(x).toBeLessThan(190);
+  });
+});
+
+describe('sameBlock (reconocer manzanas viejas al recalcular)', () => {
+  const sq = (x0: number, y0: number, s: number): Polygon => ({
+    type: 'Polygon',
+    coordinates: [[[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s], [x0, y0]]],
+  });
+  test('la misma manzana con otro margen es la misma', () => {
+    // 90 m vs 96 m de lado, centradas (~0,00001° ≈ 1 m)
+    expect(sameBlock(sq(-65, -31.7, 0.0009), sq(-65.00003, -31.70003, 0.00096))).toBe(true);
+  });
+  test('un polígono libre en otro lugar no es la misma', () => {
+    expect(sameBlock(sq(-65, -31.7, 0.0009), sq(-65.0005, -31.7, 0.0009))).toBe(false);
+  });
+  test('un polígono mucho más chico adentro no es la misma', () => {
+    expect(sameBlock(sq(-65, -31.7, 0.0009), sq(-64.9997, -31.6997, 0.0003))).toBe(false);
   });
 });

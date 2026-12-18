@@ -159,7 +159,11 @@ export function replaceGeometry(id: string, geometry: PolyFeature['geometry'] | 
   if (geometry.type === 'LineString') {
     commit({ cutLines: p.cutLines.map((c) => (c.id === id ? { ...c, geometry } : c)) }, selection.value);
   } else {
-    commit({ features: p.features.map((f) => (f.id === id ? { ...f, geometry } : f)) }, selection.value);
+    // Editado a mano: ya no se recalcula con la herramienta Manzana.
+    commit(
+      { features: p.features.map((f) => (f.id === id ? { ...f, geometry, origin: 'manual' as const, click: undefined } : f)) },
+      selection.value,
+    );
   }
 }
 

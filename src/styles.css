@@ -706,3 +706,17 @@ ul.projects li.current {
   color: #555;
   text-align: right;
 }
+
+/* Barra espaciadora: mover el mapa con cualquier herramienta. */
+.space-pan .maplibregl-canvas {
+  cursor: grab !important;
+}
+.space-pan .maplibregl-canvas:active {
+  cursor: grabbing !important;
+}
+
+.reapply {
+  display: block;
+  width: 100%;
+  margin: 6px 0 2px;
+}

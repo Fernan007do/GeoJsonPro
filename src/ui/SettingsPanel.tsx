@@ -1,8 +1,9 @@
 import { useRef } from 'preact/hooks';
 import { ImportError, parseReference } from '../io/geojson';
+import { reapplyBlocks } from '../map/actions';
 import { fitBBox } from '../map/mapView';
 import { ALL_HIGHWAYS, DEFAULT_HIGHWAYS } from '../services/overpassParse';
-import { project, toast, updateSettings } from '../state/store';
+import { busy, project, toast, updateSettings } from '../state/store';
 import { bbox as turfBbox } from '@turf/turf';
 import { EditableInput } from './EditableInput';
 
@@ -116,6 +117,13 @@ export function SettingsPanel() {
         />
         m
       </label>
+      <button class="reapply" onClick={reapplyBlocks} disabled={!!busy.value}>
+        Aplicar a todas las manzanas dibujadas
+      </button>
+      <small>
+        Recalcula con estos valores las manzanas hechas con la herramienta Manzana (también toma las líneas de corte
+        nuevas). Las dibujadas o editadas a mano no se tocan. Se deshace con Ctrl+Z.
+      </small>
       <label class="field inline">
         Simplificar
         <input

@@ -2,7 +2,17 @@ import type { Feature, FeatureCollection, LineString, MultiPolygon, Polygon } fr
 import { DEFAULT_HIGHWAYS } from '../services/overpassParse';
 
 export type Props = Record<string, string>;
-export type PolyFeature = Feature<Polygon | MultiPolygon, Props> & { id: string };
+export type PolyFeature = Feature<Polygon | MultiPolygon, Props> & {
+  id: string;
+  /**
+   * De dónde salió el polígono (uso interno, no se exporta):
+   * 'block' = herramienta Manzana (se puede recalcular desde `click`),
+   * 'manual' = dibujado, editado a mano, unido o importado.
+   * Sin valor = polígonos de versiones anteriores.
+   */
+  origin?: 'block' | 'manual';
+  click?: [number, number];
+};
 export type CutLine = Feature<LineString, Props> & { id: string };
 
 export type CardSize = 'A5-landscape' | 'A4-landscape' | 'A4-portrait' | 'A6-landscape';

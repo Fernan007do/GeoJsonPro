@@ -16,10 +16,10 @@ export const searchFocus = signal(0);
 const HINTS: Record<string, string> = {
   select:
     'Clic: seleccionar · Shift+clic: sumar a la selección · Arrastrá el polígono o sus vértices · Clic en un punto intermedio: agrega vértice · Clic derecho en un vértice: lo borra',
-  block: 'Hacé clic dentro de una manzana para crear su polígono · Esc o V para volver a seleccionar',
-  polygon: 'Clic para agregar puntos · Clic en el primer punto o Enter para cerrar · Esc cancela',
+  block: 'Hacé clic dentro de una manzana para crear su polígono · Barra espaciadora + arrastrar: mover el mapa · Esc o V para volver a seleccionar',
+  polygon: 'Clic para agregar puntos · Clic en el primer punto o Enter para cerrar · Barra espaciadora + arrastrar: mover el mapa · Esc cancela',
   cutline:
-    'Trazá la calle o límite que falta, cruzando las calles vecinas · Clic en el último punto o Enter para terminar · Esc cancela',
+    'Trazá la calle que falta cruzando las calles vecinas, o una entrada desde la calle hacia adentro de la manzana · Clic en el último punto o Enter para terminar · Barra espaciadora + arrastrar: mover el mapa · Esc cancela',
 };
 
 function isTyping(e: KeyboardEvent): boolean {

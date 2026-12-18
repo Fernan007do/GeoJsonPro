@@ -57,7 +57,7 @@ export function mountMap(container: HTMLElement): () => void {
   map.on('load', () => {
     addLayers(map);
     const draw = setupDraw(map);
-    disposers.push(...bindData(map), bindDraw(map, draw), bindClicks(map));
+    disposers.push(...bindData(map), bindDraw(map, draw), bindClicks(map), bindSpacePan(map));
   });
 
   return () => {
@@ -402,6 +402,7 @@ function nearEditing(map: MLMap, e: MapMouseEvent): boolean {
 
 function bindClicks(map: MLMap): () => void {
   const onClick = (e: MapMouseEvent) => {
+    if (spaceDown) return;
     const t = tool.value;
     if (t === 'block') {
       void createBlockAt([e.lngLat.lng, e.lngLat.lat]);
@@ -450,5 +451,64 @@ function bindClicks(map: MLMap): () => void {
   return () => {
     map.off('click', onClick);
     disposeCursor();
+  };
+}
+
+/** true mientras se mantiene apretada la barra espaciadora (mover el mapa). */
+let spaceDown = false;
+
+const isTypingTarget = (t: EventTarget | null) =>
+  t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+
+/**
+ * Barra espaciadora apretada = mover el mapa, con cualquier herramienta y sin
+ * perder lo que se está dibujando. Terra Draw escucha eventos "pointer" en el
+ * canvas y MapLibre arrastra con eventos "mouse": mientras dure, se frenan los
+ * "pointer" antes de llegar al canvas y el arrastre queda solo para el mapa.
+ */
+function bindSpacePan(map: MLMap): () => void {
+  const container = map.getCanvasContainer();
+  const root = map.getContainer();
+  let dragPanWasEnabled = true;
+
+  const block = (e: PointerEvent) => {
+    if (spaceDown) e.stopPropagation();
+  };
+  const types = ['pointerdown', 'pointermove', 'pointerup'] as const;
+  types.forEach((t) => container.addEventListener(t, block, true));
+
+  const start = () => {
+    if (spaceDown) return;
+    spaceDown = true;
+    dragPanWasEnabled = map.dragPan.isEnabled();
+    map.dragPan.enable();
+    root.classList.add('space-pan');
+  };
+  const end = () => {
+    if (!spaceDown) return;
+    spaceDown = false;
+    if (!dragPanWasEnabled) map.dragPan.disable();
+    root.classList.remove('space-pan');
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.code !== 'Space' || e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return;
+    e.preventDefault(); // que no "apriete" un botón con foco ni haga scroll
+    start();
+  };
+  const onKeyUp = (e: KeyboardEvent) => {
+    if (e.code !== 'Space') return;
+    if (spaceDown) e.preventDefault();
+    end();
+  };
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', end);
+
+  return () => {
+    end();
+    types.forEach((t) => container.removeEventListener(t, block, true));
+    window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('keyup', onKeyUp);
+    window.removeEventListener('blur', end);
   };
 }

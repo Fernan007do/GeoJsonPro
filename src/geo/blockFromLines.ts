@@ -94,6 +94,13 @@ export function blockFromLines(input: BlockInput): BlockResult {
     return { ok: false, reason: 'too-small' };
   }
 
+  // Líneas de corte que entran a la manzana sin cruzarla (una entrada, un
+  // pasillo): no cierran caras, así que se recortan como una calle angosta.
+  if (cuts.length > 0) {
+    shrunk = carveCutLines(shrunk, best, cuts, proj, Math.max(cutShrink, 0.5));
+    if (!shrunk) return { ok: false, reason: 'too-small' };
+  }
+
   // Si al encoger se partió en varias piezas, quedarse con la que tiene el clic
   // (o la más grande).
   let geom: Polygon | MultiPolygon = shrunk.geometry;
@@ -159,4 +166,41 @@ function shrinkPerSide(
   strip(cutSides, cutShrink);
   if (strips.length === 0) return face;
   return difference(featureCollection([face, ...strips])) as Feature<Polygon | MultiPolygon> | null;
+}
+
+/** Resta a la manzana una franja de `half` metros a cada lado de las líneas de corte que la tocan. */
+function carveCutLines(
+  block: Feature<Polygon | MultiPolygon>,
+  face: XY[],
+  cuts: XY[][],
+  proj: ReturnType<typeof makeLocalProjection>,
+  half: number,
+): Feature<Polygon | MultiPolygon> | null {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of face) {
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y);
+    maxY = Math.max(maxY, y);
+  }
+  const touching = cuts.filter((c) =>
+    c.some(([x, y]) => x >= minX - half && x <= maxX + half && y >= minY - half && y <= maxY + half) ||
+    c.some((_, i) => i + 1 < c.length && segBoxHit(c[i], c[i + 1], minX, minY, maxX, maxY)),
+  );
+  if (touching.length === 0) return block;
+  const ml = touching.map((c) => c.map(([x, y]) => proj.toLonLat(x, y)));
+  const strip = buffer({ type: 'MultiLineString', coordinates: ml }, half, { units: 'meters', steps: 8 });
+  if (!strip) return block;
+  return difference(featureCollection([block, strip as Feature<Polygon | MultiPolygon>])) as
+    | Feature<Polygon | MultiPolygon>
+    | null;
+}
+
+function segBoxHit(a: XY, b: XY, minX: number, minY: number, maxX: number, maxY: number) {
+  return !(
+    Math.max(a[0], b[0]) < minX ||
+    Math.min(a[0], b[0]) > maxX ||
+    Math.max(a[1], b[1]) < minY ||
+    Math.min(a[1], b[1]) > maxY
+  );
 }

@@ -1,7 +1,8 @@
 import { area, bbox as turfBbox, booleanPointInPolygon } from '@turf/turf';
 import type { LineString, MultiPolygon, Polygon } from 'geojson';
 import { blockFromLines } from '../geo/blockFromLines';
-import { mergePolygons, subtractExisting } from '../geo/ops';
+import { mergePolygons, sameBlock, subtractExisting } from '../geo/ops';
+import { labelPoint } from '../geo/labels';
 import { roundGeometry } from '../geo/round';
 import { fetchLinesAround, OverpassError, prefetchArea } from '../services/overpass';
 import {
@@ -28,13 +29,19 @@ function applyNoOverlap(geom: Polygon | MultiPolygon): Polygon | MultiPolygon | 
   return subtractExisting({ type: 'Feature', properties: {}, geometry: geom }, p.features);
 }
 
-function addPolygon(geom: Polygon | MultiPolygon, fromWhat: string) {
+function addPolygon(geom: Polygon | MultiPolygon, fromWhat: string, click?: [number, number]) {
   const g = applyNoOverlap(roundGeometry(geom));
   if (!g) {
     toast(`El ${fromWhat} quedó completamente tapado por polígonos existentes (opción "no superponer").`, 'warn');
     return;
   }
-  addFeature({ type: 'Feature', id: newId(), properties: newFeatureProps(), geometry: g });
+  addFeature({
+    type: 'Feature',
+    id: newId(),
+    properties: newFeatureProps(),
+    geometry: g,
+    ...(click ? { origin: 'block' as const, click } : { origin: 'manual' as const }),
+  });
 }
 
 export function addPolygonFromDrawing(geom: Polygon) {
@@ -67,7 +74,7 @@ export async function createBlockAt(click: [number, number]) {
   busy.value = 'Buscando las calles de la zona…';
   try {
     const geom = await computeBlock(click);
-    if (geom) addPolygon(geom, 'polígono de la manzana');
+    if (geom) addPolygon(geom, 'polígono de la manzana', click);
   } catch (e) {
     toast(e instanceof OverpassError ? e.message : `Error inesperado: ${(e as Error).message}`, 'error');
   } finally {
@@ -75,7 +82,8 @@ export async function createBlockAt(click: [number, number]) {
   }
 }
 
-async function computeBlock(click: [number, number]): Promise<Polygon | MultiPolygon | null> {
+/** `quiet`: sin avisos (para recalcular muchas manzanas de una vez). */
+async function computeBlock(click: [number, number], quiet = false): Promise<Polygon | MultiPolygon | null> {
   const s = project.value.settings;
   const cutLines = project.value.cutLines.map((c) => c.geometry.coordinates);
   for (let i = 0; i < MARGINS.length; i++) {
@@ -90,7 +98,7 @@ async function computeBlock(click: [number, number]): Promise<Polygon | MultiPol
       simplifyMeters: s.simplifyMeters,
     });
     if (r.ok) {
-      if (r.faceAreaM2 > HUGE_BLOCK_M2) {
+      if (!quiet && r.faceAreaM2 > HUGE_BLOCK_M2) {
         toast(
           `La manzana encontrada es muy grande (${(r.faceAreaM2 / 10000).toFixed(1)} ha). Revisala: puede faltar una calle en OpenStreetMap. Podés deshacer (Ctrl+Z), trazar una línea de corte y volver a intentar.`,
           'warn',
@@ -100,15 +108,17 @@ async function computeBlock(click: [number, number]): Promise<Polygon | MultiPol
       return r.polygon.geometry;
     }
     if (r.reason === 'too-small') {
-      toast(
+      if (!quiet)
+        toast(
         `La manzana es demasiado chica para encogerla ${s.shrinkMeters} m. Bajá ese valor en Ajustes o dibujala con el polígono libre (P).`,
         'warn',
       );
       return null;
     }
-    if (i < MARGINS.length - 1) busy.value = 'Ampliando la búsqueda…';
+    if (!quiet && i < MARGINS.length - 1) busy.value = 'Ampliando la búsqueda…';
   }
-  toast(
+  if (!quiet)
+    toast(
     'No encontré una manzana cerrada en ese lugar. Puede faltar una calle en OpenStreetMap: trazá una línea de corte (L) donde falta y volvé a hacer clic, o dibujala con el polígono libre (P).',
     'warn',
     12000,
@@ -132,7 +142,7 @@ export function mergeSelected() {
   }
   const props: Props = {};
   for (const f of fs) for (const [k, v] of Object.entries(f.properties)) if (!props[k]) props[k] = v;
-  const merged: PolyFeature = { type: 'Feature', id: fs[0].id, properties: props, geometry: g };
+  const merged: PolyFeature = { type: 'Feature', id: fs[0].id, properties: props, geometry: g, origin: 'manual' };
   const ids = new Set(fs.map((f) => f.id));
   const features = project.value.features.flatMap((f) => (f.id === fs[0].id ? [merged] : ids.has(f.id) ? [] : [f]));
   commit({ features }, [merged.id]);
@@ -185,4 +195,64 @@ export async function downloadVisibleStreets() {
   } finally {
     busy.value = null;
   }
+}
+
+/**
+ * Vuelve a calcular todas las manzanas hechas con la herramienta Manzana con
+ * los ajustes actuales (encoger, líneas de corte, simplificar). Los polígonos
+ * dibujados o editados a mano no se tocan. Se deshace con Ctrl+Z.
+ */
+export async function reapplyBlocks() {
+  if (busy.value) return;
+  const before = project.value.features;
+  const cands = before.filter((f) => f.origin !== 'manual');
+  if (cands.length === 0) {
+    toast('No hay manzanas hechas con la herramienta Manzana para recalcular.', 'info');
+    return;
+  }
+  const updated = new Map<string, PolyFeature>();
+  let skipped = 0;
+  try {
+    for (let i = 0; i < cands.length; i++) {
+      const f = cands[i];
+      busy.value = `Recalculando manzanas (${i + 1} de ${cands.length})…`;
+      const click = f.click ?? labelPoint(f.geometry);
+      const g = await computeBlock(click, true);
+      if (!g || (f.origin === undefined && !sameBlock(f.geometry, g))) {
+        skipped++;
+        continue;
+      }
+      updated.set(f.id, { ...f, geometry: roundGeometry(g), origin: 'block', click });
+    }
+  } catch (e) {
+    toast(
+      `No se pudo terminar de recalcular, no cambió nada. ${e instanceof OverpassError ? e.message : (e as Error).message}`,
+      'error',
+    );
+    return;
+  } finally {
+    busy.value = null;
+  }
+
+  // Aplicar sobre el estado actual (por si algo cambió mientras se calculaba).
+  const now = project.value.features;
+  const fresh = (f: PolyFeature) => before.find((b) => b.id === f.id)?.geometry === f.geometry;
+  const keep = now.filter((f) => !updated.has(f.id) || !fresh(f));
+  const features = now.map((f) => {
+    const u = updated.get(f.id);
+    if (!u || !fresh(f)) return f;
+    if (!project.value.settings.noOverlap) return u;
+    // No superponer: recortar contra los polígonos que no se recalcularon.
+    const others = keep.filter((o) => o.id !== f.id);
+    const g = subtractExisting({ type: 'Feature', properties: {}, geometry: u.geometry }, others);
+    return g ? { ...u, geometry: g } : f;
+  });
+  commit({ features });
+  toast(
+    `Listo: ${updated.size} manzana${updated.size === 1 ? '' : 's'} recalculada${updated.size === 1 ? '' : 's'}` +
+      (skipped ? `. ${skipped} no se tocaron (polígonos a mano o que no se pudieron recalcular)` : '') +
+      '. Ctrl+Z para deshacer.',
+    'ok',
+    8000,
+  );
 }

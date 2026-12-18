@@ -39,6 +39,22 @@ describe('blockFromLines (grilla sintética)', () => {
     expect(r.faceAreaM2).toBeCloseTo(5000, -1);
   });
 
+  test('una línea de corte que entra y no cruza (una entrada) se recorta de la manzana', () => {
+    const click = ll(20, 50) as [number, number];
+    const entrada = [ll(50, -1), ll(50, 40)]; // desde la calle sur, 40 m hacia adentro
+    const r = blockFromLines({
+      click, lines: gridLines, cutLines: [entrada], dataBBox: bigBBox,
+      shrinkMeters: 2, cutShrinkMeters: 1, simplifyMeters: 0,
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.faceAreaM2).toBeCloseTo(10000, -1); // la manzana no se parte
+    expect(booleanPointInPolygon(ll(50, 20), r.polygon)).toBe(false); // la entrada queda afuera
+    expect(booleanPointInPolygon(ll(50, 60), r.polygon)).toBe(true); // pasando la entrada, sí
+    expect(booleanPointInPolygon(ll(48, 20), r.polygon)).toBe(true); // al costado, sí
+    expect(booleanPointInPolygon(ll(52, 20), r.polygon)).toBe(true);
+  });
+
   test('del lado de la línea de corte encoge menos que del lado de la calle', () => {
     const click = ll(25, 50) as [number, number];
     const cut = [ll(50, 3), ll(50, 97)];
