@@ -1,0 +1,160 @@
+import { area, bbox as turfBbox, booleanPointInPolygon } from '@turf/turf';
+import type { LineString, MultiPolygon, Polygon } from 'geojson';
+import { blockFromLines } from '../geo/blockFromLines';
+import { mergePolygons, subtractExisting } from '../geo/ops';
+import { roundGeometry } from '../geo/round';
+import { fetchLinesAround, OverpassError } from '../services/overpass';
+import {
+  addCutLine,
+  addFeature,
+  busy,
+  commit,
+  newFeatureProps,
+  project,
+  selectedFeatures,
+  selection,
+  toast,
+} from '../state/store';
+import { TERRITORY_KEY, newId, type PolyFeature, type Props } from '../state/types';
+import { fitBBox } from './mapView';
+
+/** Margen de búsqueda alrededor de la celda (grados): ~330 m y luego ~880 m. */
+const MARGINS = [0.003, 0.008];
+const HUGE_BLOCK_M2 = 150_000;
+
+function applyNoOverlap(geom: Polygon | MultiPolygon): Polygon | MultiPolygon | null {
+  const p = project.value;
+  if (!p.settings.noOverlap) return geom;
+  return subtractExisting({ type: 'Feature', properties: {}, geometry: geom }, p.features);
+}
+
+function addPolygon(geom: Polygon | MultiPolygon, fromWhat: string) {
+  const g = applyNoOverlap(roundGeometry(geom));
+  if (!g) {
+    toast(`El ${fromWhat} quedó completamente tapado por polígonos existentes (opción "no superponer").`, 'warn');
+    return;
+  }
+  addFeature({ type: 'Feature', id: newId(), properties: newFeatureProps(), geometry: g });
+}
+
+export function addPolygonFromDrawing(geom: Polygon) {
+  addPolygon(geom, 'polígono');
+}
+
+export function addCutLineFromDrawing(geom: LineString) {
+  addCutLine({ type: 'Feature', id: newId(), properties: {}, geometry: roundGeometry(geom) });
+}
+
+/** Herramienta Manzana: clic dentro de una manzana → polígono que la contornea. */
+export async function createBlockAt(click: [number, number]) {
+  if (busy.value) return;
+  const p = project.value;
+
+  const existing = p.features.find((f) => booleanPointInPolygon(click, f));
+  if (existing) {
+    selection.value = [existing.id];
+    toast('Ya hay un polígono en ese lugar: quedó seleccionado.', 'info');
+    return;
+  }
+
+  // Con capa de referencia (catastro), copiar el polígono en lugar de calcularlo.
+  const ref = p.reference?.features.find((f) => booleanPointInPolygon(click, f));
+  if (ref) {
+    addPolygon(ref.geometry, 'polígono de la capa de referencia');
+    return;
+  }
+
+  busy.value = 'Buscando las calles de la zona…';
+  try {
+    const geom = await computeBlock(click);
+    if (geom) addPolygon(geom, 'polígono de la manzana');
+  } catch (e) {
+    toast(e instanceof OverpassError ? e.message : `Error inesperado: ${(e as Error).message}`, 'error');
+  } finally {
+    busy.value = null;
+  }
+}
+
+async function computeBlock(click: [number, number]): Promise<Polygon | MultiPolygon | null> {
+  const s = project.value.settings;
+  const cutLines = project.value.cutLines.map((c) => c.geometry.coordinates);
+  for (let i = 0; i < MARGINS.length; i++) {
+    const data = await fetchLinesAround(click[0], click[1], MARGINS[i], s.highways, (msg) => (busy.value = msg));
+    const r = blockFromLines({
+      click,
+      lines: data.lines,
+      cutLines,
+      dataBBox: data.bbox,
+      shrinkMeters: s.shrinkMeters,
+      simplifyMeters: s.simplifyMeters,
+    });
+    if (r.ok) {
+      if (r.faceAreaM2 > HUGE_BLOCK_M2) {
+        toast(
+          `La manzana encontrada es muy grande (${(r.faceAreaM2 / 10000).toFixed(1)} ha). Revisala: puede faltar una calle en OpenStreetMap. Podés deshacer (Ctrl+Z), trazar una línea de corte y volver a intentar.`,
+          'warn',
+          10000,
+        );
+      }
+      return r.polygon.geometry;
+    }
+    if (r.reason === 'too-small') {
+      toast(
+        `La manzana es demasiado chica para encogerla ${s.shrinkMeters} m. Bajá ese valor en Ajustes o dibujala con el polígono libre (P).`,
+        'warn',
+      );
+      return null;
+    }
+    if (i < MARGINS.length - 1) busy.value = 'Ampliando la búsqueda…';
+  }
+  toast(
+    'No encontré una manzana cerrada en ese lugar. Puede faltar una calle en OpenStreetMap: trazá una línea de corte (L) donde falta y volvé a hacer clic, o dibujala con el polígono libre (P).',
+    'warn',
+    12000,
+  );
+  return null;
+}
+
+/** Une los polígonos seleccionados en uno solo. */
+export function mergeSelected() {
+  const fs = selectedFeatures.value;
+  if (fs.length < 2) {
+    toast('Seleccioná dos o más polígonos (Shift + clic) para unirlos.', 'info');
+    return;
+  }
+  // Cerrar huecos del ancho de una calle entre manzanas ya encogidas.
+  const gap = project.value.settings.shrinkMeters + 3;
+  const g = mergePolygons(fs, gap);
+  if (!g) {
+    toast('No se pudieron unir los polígonos.', 'error');
+    return;
+  }
+  const props: Props = {};
+  for (const f of fs) for (const [k, v] of Object.entries(f.properties)) if (!props[k]) props[k] = v;
+  const merged: PolyFeature = { type: 'Feature', id: fs[0].id, properties: props, geometry: g };
+  const ids = new Set(fs.map((f) => f.id));
+  const features = project.value.features.flatMap((f) => (f.id === fs[0].id ? [merged] : ids.has(f.id) ? [] : [f]));
+  commit({ features }, [merged.id]);
+  if (g.type === 'MultiPolygon') {
+    toast('Algunas partes estaban demasiado lejos y quedaron como un polígono de varias partes.', 'info');
+  } else {
+    toast(`Unidos ${fs.length} polígonos.`, 'ok');
+  }
+}
+
+export function zoomToTerritory(value: string) {
+  const fs = project.value.features.filter((f) => (f.properties[TERRITORY_KEY] ?? '').trim() === value);
+  if (fs.length === 0) return;
+  fitBBox(turfBbox({ type: 'FeatureCollection', features: fs }));
+  selection.value = fs.map((f) => f.id);
+}
+
+export function zoomToSelection() {
+  const fs = selectedFeatures.value;
+  if (fs.length) fitBBox(turfBbox({ type: 'FeatureCollection', features: fs }));
+}
+
+export function areaLabel(fs: PolyFeature[]): string {
+  const a = fs.reduce((s, f) => s + area(f), 0);
+  return a >= 10000 ? `${(a / 10000).toFixed(2)} ha` : `${Math.round(a)} m²`;
+}

@@ -1,0 +1,454 @@
+import * as maplibregl from 'maplibre-gl';
+import type { GeoJSONSource, Map as MLMap, MapMouseEvent } from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import { TerraDraw, TerraDrawLineStringMode, TerraDrawPolygonMode, TerraDrawSelectMode } from 'terra-draw';
+import { TerraDrawMapLibreGLAdapter } from 'terra-draw-maplibre-gl-adapter';
+import { effect, signal, untracked } from '@preact/signals';
+import { bbox as turfBbox, booleanPointInPolygon, pointToLineDistance, polygonToLine } from '@turf/turf';
+import type { Feature, FeatureCollection, LineString, Polygon } from 'geojson';
+import { territoryColor } from '../geo/colors';
+import { labelPoint, territoryLabels } from '../geo/labels';
+import { roundGeometry } from '../geo/round';
+import { BLOCK_KEY, TERRITORY_KEY, type Project } from '../state/types';
+import { project, replaceGeometry, selection, tool, toast, type Tool } from '../state/store';
+import { addCutLineFromDrawing, addPolygonFromDrawing, createBlockAt } from './actions';
+
+export const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+export const INITIAL_CENTER: [number, number] = [-65.01, -31.72];
+export const INITIAL_ZOOM = 15;
+export const FONT_REGULAR = ['Noto Sans Regular'];
+export const FONT_BOLD = ['Noto Sans Bold'];
+
+let mapInstance: MLMap | null = null;
+export const getMap = () => mapInstance;
+/** Id del polígono/línea que se está editando con Terra Draw (oculto en nuestras capas). */
+const editingId = signal<string | null>(null);
+
+const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] };
+
+export function fitBBox(b: number[], maxZoom = 18) {
+  mapInstance?.fitBounds(
+    [
+      [b[0], b[1]],
+      [b[2], b[3]],
+    ],
+    { padding: 60, maxZoom, duration: 600 },
+  );
+}
+
+export function mountMap(container: HTMLElement): () => void {
+  const map = new maplibregl.Map({
+    container,
+    style: STYLE_URL,
+    center: INITIAL_CENTER,
+    zoom: INITIAL_ZOOM,
+    attributionControl: { compact: false },
+    canvasContextAttributes: { preserveDrawingBuffer: false },
+  });
+  mapInstance = map;
+  map.dragRotate.disable();
+  map.touchZoomRotate.disableRotation();
+  map.keyboard.disable(); // usamos nuestros propios atajos
+  map.boxZoom.disable(); // Shift se usa para selección múltiple
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+  map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
+
+  const disposers: (() => void)[] = [];
+  map.on('load', () => {
+    addLayers(map);
+    const draw = setupDraw(map);
+    disposers.push(...bindData(map), bindDraw(map, draw), bindClicks(map));
+  });
+
+  return () => {
+    disposers.forEach((d) => d());
+    map.remove();
+    mapInstance = null;
+  };
+}
+
+function addLayers(map: MLMap) {
+  map.addSource('ref', { type: 'geojson', data: EMPTY });
+  map.addSource('polys', { type: 'geojson', data: EMPTY });
+  map.addSource('cuts', { type: 'geojson', data: EMPTY });
+  map.addSource('labels-terr', { type: 'geojson', data: EMPTY });
+  map.addSource('labels-block', { type: 'geojson', data: EMPTY });
+
+  map.addLayer({ id: 'ref-fill', type: 'fill', source: 'ref', paint: { 'fill-color': '#495057', 'fill-opacity': 0.06 } });
+  map.addLayer({
+    id: 'ref-line',
+    type: 'line',
+    source: 'ref',
+    paint: { 'line-color': '#495057', 'line-width': 1, 'line-dasharray': [3, 2], 'line-opacity': 0.8 },
+  });
+  map.addLayer({
+    id: 'polys-fill',
+    type: 'fill',
+    source: 'polys',
+    filter: ['!', ['get', '_hidden']],
+    paint: { 'fill-color': ['get', '_color'], 'fill-opacity': ['case', ['get', '_sel'], 0.55, 0.32] },
+  });
+  map.addLayer({
+    id: 'polys-line',
+    type: 'line',
+    source: 'polys',
+    filter: ['!', ['get', '_hidden']],
+    paint: { 'line-color': ['get', '_color'], 'line-width': 1.6 },
+  });
+  map.addLayer({
+    id: 'polys-sel',
+    type: 'line',
+    source: 'polys',
+    filter: ['all', ['get', '_sel'], ['!', ['get', '_hidden']]],
+    paint: { 'line-color': '#111', 'line-width': 3 },
+  });
+  map.addLayer({
+    id: 'cuts-line',
+    type: 'line',
+    source: 'cuts',
+    filter: ['!', ['get', '_hidden']],
+    paint: {
+      'line-color': ['case', ['get', '_sel'], '#111', '#e8590c'],
+      'line-width': ['case', ['get', '_sel'], 3.5, 2.5],
+      'line-dasharray': [2, 1.5],
+    },
+  });
+  // Capa invisible y ancha para que sea fácil hacer clic en las líneas de corte.
+  map.addLayer({
+    id: 'cuts-hit',
+    type: 'line',
+    source: 'cuts',
+    filter: ['!', ['get', '_hidden']],
+    paint: { 'line-color': '#000', 'line-width': 14, 'line-opacity': 0.01 },
+  });
+  map.addLayer({
+    id: 'labels-block',
+    type: 'symbol',
+    source: 'labels-block',
+    minzoom: 15,
+    layout: {
+      'text-field': ['get', 'label'],
+      'text-font': FONT_REGULAR,
+      'text-size': 11,
+      'text-offset': [0, 1.4],
+      'text-allow-overlap': false,
+    },
+    paint: { 'text-color': '#212529', 'text-halo-color': '#fff', 'text-halo-width': 1.4 },
+  });
+  map.addLayer({
+    id: 'labels-terr',
+    type: 'symbol',
+    source: 'labels-terr',
+    layout: {
+      'text-field': ['get', 'territorio'],
+      'text-font': FONT_BOLD,
+      'text-size': ['interpolate', ['linear'], ['zoom'], 12, 12, 16, 20],
+      'text-allow-overlap': true,
+    },
+    paint: { 'text-color': ['get', 'color'], 'text-halo-color': '#fff', 'text-halo-width': 2.2 },
+  });
+}
+
+function setSource(map: MLMap, id: string, data: FeatureCollection) {
+  (map.getSource(id) as GeoJSONSource | undefined)?.setData(data);
+}
+
+function bindData(map: MLMap): (() => void)[] {
+  const d1 = effect(() => {
+    const p = project.value;
+    const sel = new Set(selection.value);
+    const editing = editingId.value;
+    setSource(map, 'polys', {
+      type: 'FeatureCollection',
+      features: p.features.map((f) => ({
+        type: 'Feature',
+        geometry: f.geometry,
+        properties: {
+          _id: f.id,
+          _color: territoryColor(f.properties[TERRITORY_KEY]),
+          _sel: sel.has(f.id),
+          _hidden: f.id === editing,
+        },
+      })),
+    });
+    setSource(map, 'cuts', {
+      type: 'FeatureCollection',
+      features: p.cutLines.map((c) => ({
+        type: 'Feature',
+        geometry: c.geometry,
+        properties: { _id: c.id, _sel: sel.has(c.id), _hidden: c.id === editing },
+      })),
+    });
+  });
+  const d2 = effect(() => {
+    const p = project.value;
+    setSource(map, 'labels-terr', {
+      type: 'FeatureCollection',
+      features: territoryLabels(p.features).map((l) => ({
+        ...l,
+        properties: { ...l.properties, color: territoryColor(l.properties.territorio) },
+      })),
+    });
+    const show = p.settings.showBlockLabels;
+    map.setLayoutProperty('labels-block', 'visibility', show ? 'visible' : 'none');
+    setSource(map, 'labels-block', {
+      type: 'FeatureCollection',
+      features: show
+        ? p.features
+            .filter((f) => (f.properties[BLOCK_KEY] ?? '').trim())
+            .map((f) => ({
+              type: 'Feature',
+              geometry: { type: 'Point', coordinates: labelPoint(f.geometry) },
+              properties: { label: `Mz ${f.properties[BLOCK_KEY]}` },
+            }))
+        : [],
+    });
+  });
+  const d3 = effect(() => {
+    setSource(map, 'ref', project.value.reference ?? EMPTY);
+  });
+  // Al abrir otro proyecto, encuadrar sus polígonos.
+  let lastProjectId = '';
+  const d4 = effect(() => {
+    const p = project.value;
+    if (p.id === lastProjectId) return;
+    lastProjectId = p.id;
+    untracked(() => fitProject(p));
+  });
+  return [d1, d2, d3, d4];
+}
+
+export function fitProject(p: Project = project.value) {
+  const all = [...p.features, ...p.cutLines];
+  if (all.length === 0) return;
+  fitBBox(turfBbox({ type: 'FeatureCollection', features: all }));
+}
+
+// ---------------- Terra Draw ----------------
+
+function setupDraw(map: MLMap): TerraDraw {
+  const editFlags = {
+    feature: {
+      draggable: true,
+      coordinates: { draggable: true, midpoints: true, deletable: true },
+    },
+  };
+  const draw = new TerraDraw({
+    adapter: new TerraDrawMapLibreGLAdapter({ map, coordinatePrecision: 9 }),
+    idStrategy: {
+      isValidId: (id) => typeof id === 'string' && id.length > 0,
+      getId: () => crypto.randomUUID(),
+    },
+    modes: [
+      new TerraDrawPolygonMode({
+        styles: {
+          fillColor: '#1971c2',
+          fillOpacity: 0.2,
+          outlineColor: '#1971c2',
+          outlineWidth: 2,
+          closingPointColor: '#ffffff',
+          closingPointOutlineColor: '#1971c2',
+          closingPointWidth: 5,
+          closingPointOutlineWidth: 2,
+        },
+      }),
+      new TerraDrawLineStringMode({
+        styles: { lineStringColor: '#e8590c', lineStringWidth: 3 },
+      }),
+      new TerraDrawSelectMode({
+        allowManualSelection: false,
+        allowManualDeselection: false,
+        keyEvents: null,
+        flags: { polygon: editFlags, linestring: editFlags },
+        styles: {
+          selectedPolygonColor: '#1971c2',
+          selectedPolygonFillOpacity: 0.25,
+          selectedPolygonOutlineColor: '#111111',
+          selectedPolygonOutlineWidth: 2.5,
+          selectedLineStringColor: '#111111',
+          selectedLineStringWidth: 3.5,
+          selectionPointColor: '#ffffff',
+          selectionPointOutlineColor: '#111111',
+          selectionPointWidth: 5,
+          selectionPointOutlineWidth: 2,
+          midPointColor: '#1971c2',
+          midPointOutlineColor: '#ffffff',
+          midPointWidth: 4,
+          midPointOutlineWidth: 1,
+        },
+      }),
+    ],
+  });
+  draw.start();
+  draw.setMode('static');
+  return draw;
+}
+
+function geomKey(g: Polygon | LineString | object): string {
+  return JSON.stringify(roundGeometry(g as Polygon));
+}
+
+function bindDraw(map: MLMap, draw: TerraDraw): () => void {
+  let suppress = false;
+  let notEditableWarned = '';
+
+  draw.on('finish', (id, ctx) => {
+    if (suppress) return;
+    const snap = draw.getSnapshotFeature(id);
+    if (!snap) return;
+    const fid = String(id);
+    if (ctx.action === 'draw') {
+      // Lo que se dibuja pasa a nuestro estado; Terra Draw solo lo muestra mientras se dibuja.
+      setTimeout(() => {
+        suppress = true;
+        draw.removeFeatures([id]);
+        suppress = false;
+        if (ctx.mode === 'polygon') addPolygonFromDrawing(snap.geometry as Polygon);
+        else if (ctx.mode === 'linestring') addCutLineFromDrawing(snap.geometry as LineString);
+      });
+    } else if (fid === editingId.value) {
+      replaceGeometry(fid, roundGeometry(snap.geometry as Polygon | LineString));
+    }
+  });
+
+  const sync = (t: Tool, sel: string[], p: Project) => {
+    const clear = () => {
+      if (editingId.value) {
+        suppress = true;
+        draw.clear();
+        suppress = false;
+        editingId.value = null;
+      }
+    };
+
+    if (t === 'polygon' || t === 'cutline') {
+      clear();
+      const mode = t === 'polygon' ? 'polygon' : 'linestring';
+      if (draw.getMode() !== mode) draw.setMode(mode);
+      map.doubleClickZoom.disable();
+      return;
+    }
+    map.doubleClickZoom.enable();
+
+    const id = t === 'select' && sel.length === 1 ? sel[0] : null;
+    const target: Feature | undefined = id
+      ? (p.features.find((f) => f.id === id) ?? p.cutLines.find((c) => c.id === id))
+      : undefined;
+    const g = target?.geometry;
+    const editable = g && (g.type === 'LineString' || (g.type === 'Polygon' && g.coordinates.length === 1));
+    if (!target || !editable) {
+      if (target && !editable && notEditableWarned !== id) {
+        notEditableWarned = id!;
+        toast('Este polígono tiene varias partes o huecos: se puede mover, unir o borrar, pero no editar vértice a vértice.', 'info');
+      }
+      clear();
+      if (draw.getMode() !== 'static') draw.setMode('static');
+      return;
+    }
+    if (editingId.value === id && id) {
+      const current = draw.getSnapshotFeature(id);
+      if (current && geomKey(current.geometry) === geomKey(g)) return;
+    }
+    suppress = true;
+    draw.clear();
+    if (draw.getMode() !== 'select') draw.setMode('select');
+    const [res] = draw.addFeatures([
+      { id, type: 'Feature', geometry: g, properties: { mode: g.type === 'Polygon' ? 'polygon' : 'linestring' } },
+    ] as Parameters<TerraDraw['addFeatures']>[0]);
+    if (res?.valid) {
+      draw.selectFeature(id!);
+      editingId.value = id;
+    } else {
+      editingId.value = null;
+      if (notEditableWarned !== id) {
+        notEditableWarned = id!;
+        toast('Este polígono no se puede editar vértice a vértice (geometría inválida). Probá redibujarlo.', 'warn');
+      }
+    }
+    suppress = false;
+  };
+
+  return effect(() => {
+    const t = tool.value;
+    const sel = selection.value;
+    const p = project.value;
+    untracked(() => sync(t, sel, p));
+  });
+}
+
+// ---------------- Clics ----------------
+
+function metersPerPixel(map: MLMap): number {
+  const lat = map.getCenter().lat;
+  return (78271.517 * Math.cos((lat * Math.PI) / 180)) / 2 ** map.getZoom();
+}
+
+function nearEditing(map: MLMap, e: MapMouseEvent): boolean {
+  const id = editingId.value;
+  if (!id) return false;
+  const p = project.value;
+  const f = p.features.find((x) => x.id === id) ?? p.cutLines.find((x) => x.id === id);
+  if (!f) return false;
+  const pt: [number, number] = [e.lngLat.lng, e.lngLat.lat];
+  const tol = metersPerPixel(map) * 10;
+  if (f.geometry.type === 'LineString') {
+    return pointToLineDistance(pt, f.geometry, { units: 'meters' }) < tol;
+  }
+  if (booleanPointInPolygon(pt, f.geometry)) return true;
+  const outline = polygonToLine(f.geometry as Polygon);
+  const lines = outline.type === 'FeatureCollection' ? outline.features : [outline];
+  return lines.some((l) => pointToLineDistance(pt, l.geometry as LineString, { units: 'meters' }) < tol);
+}
+
+function bindClicks(map: MLMap): () => void {
+  const onClick = (e: MapMouseEvent) => {
+    const t = tool.value;
+    if (t === 'block') {
+      void createBlockAt([e.lngLat.lng, e.lngLat.lat]);
+      return;
+    }
+    if (t !== 'select') return;
+    const shift = e.originalEvent.shiftKey;
+    if (!shift && nearEditing(map, e)) return;
+    const { x, y } = e.point;
+    const hits = map.queryRenderedFeatures(
+      [
+        [x - 2, y - 2],
+        [x + 2, y + 2],
+      ],
+      { layers: ['cuts-hit', 'polys-fill'] },
+    );
+    const id = hits[0]?.properties?._id as string | undefined;
+    if (!id) {
+      if (!shift) selection.value = [];
+      return;
+    }
+    if (shift) {
+      const s = selection.value;
+      selection.value = s.includes(id) ? s.filter((x) => x !== id) : [...s, id];
+    } else {
+      selection.value = [id];
+    }
+  };
+  map.on('click', onClick);
+
+  const canvas = map.getCanvas();
+  const onEnter = () => {
+    if (tool.value === 'select') canvas.style.cursor = 'pointer';
+  };
+  const onLeave = () => {
+    if (tool.value === 'select') canvas.style.cursor = '';
+  };
+  map.on('mouseenter', 'polys-fill', onEnter);
+  map.on('mouseleave', 'polys-fill', onLeave);
+  map.on('mouseenter', 'cuts-hit', onEnter);
+  map.on('mouseleave', 'cuts-hit', onLeave);
+  const disposeCursor = effect(() => {
+    canvas.style.cursor = tool.value === 'block' ? 'crosshair' : '';
+  });
+
+  return () => {
+    map.off('click', onClick);
+    disposeCursor();
+  };
+}

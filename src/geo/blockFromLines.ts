@@ -1,0 +1,111 @@
+import { area, booleanPointInPolygon, buffer, simplify } from '@turf/turf';
+import type { Feature, MultiPolygon, Polygon, Position } from 'geojson';
+import { makeLocalProjection, METERS_PER_DEG_LAT, type XY } from './localProjection';
+import { extendDangles, nodeLines } from './noding';
+import { pointInRing, polygonize, signedArea } from './polygonize';
+import { roundGeometry } from './round';
+
+export type BBox = [number, number, number, number]; // [oeste, sur, este, norte]
+
+export interface BlockInput {
+  click: [number, number]; // [lon, lat]
+  /** Vías de OSM (calles, vías férreas, ríos), cada una como lista de [lon, lat]. */
+  lines: Position[][];
+  /** Líneas de corte del usuario. */
+  cutLines: Position[][];
+  /** Recuadro cubierto por los datos descargados. */
+  dataBBox: BBox;
+  shrinkMeters: number;
+  simplifyMeters: number;
+  /** Tolerancia para enganchar extremos de líneas de corte (m). */
+  cutLineSnapMeters?: number;
+}
+
+export type BlockResult =
+  | { ok: true; polygon: Feature<Polygon | MultiPolygon>; faceAreaM2: number; areaM2: number }
+  | { ok: false; reason: 'no-face' | 'incomplete' | 'too-small' };
+
+/**
+ * Calcula la manzana que contiene el clic a partir de las vías que la rodean:
+ * nodificar → poligonizar → cara más chica que contiene el clic → encoger → simplificar.
+ * Función pura: no hace pedidos de red.
+ */
+export function blockFromLines(input: BlockInput): BlockResult {
+  const [lon0, lat0] = input.click;
+  const proj = makeLocalProjection(lon0, lat0);
+  const toXY = (p: Position): XY => proj.toXY(p[0], p[1]);
+
+  const [w, s, e, n] = input.dataBBox;
+  const sw = proj.toXY(w, s);
+  const ne = proj.toXY(e, n);
+  const inData = (p: XY) => p[0] >= sw[0] && p[0] <= ne[0] && p[1] >= sw[1] && p[1] <= ne[1];
+  const segTouchesData = (a: XY, b: XY) =>
+    !(
+      Math.max(a[0], b[0]) < sw[0] ||
+      Math.min(a[0], b[0]) > ne[0] ||
+      Math.max(a[1], b[1]) < sw[1] ||
+      Math.min(a[1], b[1]) > ne[1]
+    );
+
+  const osm = input.lines.map((l) => l.map(toXY));
+  const cuts = extendDangles(
+    input.cutLines.map((l) => l.map(toXY)),
+    osm,
+    input.cutLineSnapMeters ?? 12,
+  );
+
+  const edges = nodeLines([...osm, ...cuts], segTouchesData);
+  const faces = polygonize(edges);
+
+  const click: XY = [0, 0];
+  let best: XY[] | null = null;
+  let bestArea = Infinity;
+  for (const ring of faces) {
+    if (!pointInRing(click, ring)) continue;
+    const a = signedArea(ring);
+    if (a < bestArea) {
+      bestArea = a;
+      best = ring;
+    }
+  }
+  if (!best) return { ok: false, reason: 'no-face' };
+  // Si la cara se sale del área descargada, puede haber calles que no vimos.
+  if (!best.every(inData)) return { ok: false, reason: 'incomplete' };
+
+  const ringLL = best.map(([x, y]) => proj.toLonLat(x, y));
+  const face: Feature<Polygon> = {
+    type: 'Feature',
+    properties: {},
+    geometry: { type: 'Polygon', coordinates: [ringLL] },
+  };
+
+  let shrunk: Feature<Polygon | MultiPolygon> | undefined = face;
+  if (input.shrinkMeters > 0) {
+    shrunk = buffer(face, -input.shrinkMeters, { units: 'meters' }) as
+      | Feature<Polygon | MultiPolygon>
+      | undefined;
+  }
+  if (!shrunk || !shrunk.geometry || shrunk.geometry.coordinates.length === 0) {
+    return { ok: false, reason: 'too-small' };
+  }
+
+  // Si al encoger se partió en varias piezas, quedarse con la que tiene el clic
+  // (o la más grande).
+  let geom: Polygon | MultiPolygon = shrunk.geometry;
+  if (geom.type === 'MultiPolygon') {
+    const parts = geom.coordinates.map((c) => ({ type: 'Polygon', coordinates: c }) as Polygon);
+    const containing = parts.find((p) => booleanPointInPolygon(input.click, p));
+    geom = containing ?? parts.reduce((a, b) => (area(a) >= area(b) ? a : b));
+  }
+
+  let result: Feature<Polygon | MultiPolygon> = { type: 'Feature', properties: {}, geometry: geom };
+  if (input.simplifyMeters > 0) {
+    result = simplify(result, {
+      tolerance: input.simplifyMeters / METERS_PER_DEG_LAT,
+      highQuality: true,
+      mutate: false,
+    });
+  }
+  result.geometry = roundGeometry(result.geometry);
+  return { ok: true, polygon: result, faceAreaM2: bestArea, areaM2: area(result) };
+}
