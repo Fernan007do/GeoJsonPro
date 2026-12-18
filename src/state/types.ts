@@ -12,6 +12,8 @@ export interface ProjectSettings {
   defaultKeys: string[];
   /** Cuánto se encoge la manzana desde el eje de la calle (m). */
   shrinkMeters: number;
+  /** Versión de los ajustes, para migrar valores por defecto viejos. */
+  v?: number;
   simplifyMeters: number;
   highways: string[];
   /** Recortar los polígonos nuevos contra los existentes. */
@@ -44,7 +46,8 @@ export const BLOCK_KEY = 'manzana';
 export function defaultSettings(): ProjectSettings {
   return {
     defaultKeys: [TERRITORY_KEY, BLOCK_KEY, 'notas'],
-    shrinkMeters: 5,
+    shrinkMeters: 2,
+    v: 2,
     simplifyMeters: 0.5,
     highways: [...DEFAULT_HIGHWAYS],
     noOverlap: true,

@@ -207,7 +207,13 @@ export function renameKey(ids: string[], from: string, to: string) {
 const CURRENT_KEY = 'geojsonpro:current';
 
 function withDefaults(p: Project): Project {
-  return { ...p, cutLines: p.cutLines ?? [], reference: p.reference ?? null, settings: { ...defaultSettings(), ...p.settings } };
+  const settings = { ...defaultSettings(), ...p.settings };
+  if (!p.settings?.v) {
+    // Los proyectos viejos tenían 5 m por defecto, que quedaba lejos de la calle.
+    if (settings.shrinkMeters === 5) settings.shrinkMeters = 2;
+    settings.v = 2;
+  }
+  return { ...p, cutLines: p.cutLines ?? [], reference: p.reference ?? null, settings };
 }
 
 async function refreshList() {
