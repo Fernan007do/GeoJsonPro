@@ -1,0 +1,42 @@
+{
+  "zonas": [
+    {
+      "id": "traslasierra",
+      "archivo": "traslasierra.geojson",
+      "bbox": [
+        -65.045,
+        -31.78,
+        -64.98,
+        -31.678
+      ],
+      "localidades": [
+        {
+          "nombre": "Villa Cura Brochero",
+          "osm": "r8200431",
+          "bbox": [
+            -65.0385486,
+            -31.7243633,
+            -65.0030458,
+            -31.683731
+          ]
+        },
+        {
+          "nombre": "Mina Clavero",
+          "osm": "r8200430",
+          "bbox": [
+            -65.0301082,
+            -31.7739901,
+            -64.9877211,
+            -31.7075049
+          ]
+        }
+      ],
+      "generado": "2026-12-19T16:39:23.749Z",
+      "overture": "2026-12-16.0",
+      "vias": {
+        "osm": 1468,
+        "overture": 68
+      }
+    }
+  ]
+}
