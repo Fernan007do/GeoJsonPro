@@ -1,7 +1,8 @@
 # Territorios · editor de manzanas
 
 Aplicación web para dibujar territorios de predicación sobre un mapa y exportarlos como
-GeoJSON o KML. Funciona toda en el navegador, sin servidor ni cuentas.
+GeoJSON o KML. Funciona toda en el navegador, sin cuentas. Lo único que corre en un servidor
+es la función opcional para publicar localidades nuevas (ver más abajo).
 
 ## Uso
 
@@ -12,8 +13,10 @@ npm test        # tests de geometría, importación/exportación y Overpass
 npm run build   # genera dist/ para publicar
 ```
 
-Al hacer push a `main`, el workflow `.github/workflows/deploy.yml` publica en GitHub Pages
-(en el repo: Settings → Pages → Source: GitHub Actions).
+La app está en **Netlify**, conectada al repo: cada push a `main` se publica solo.
+`netlify.toml` dice cómo: corre `npm test && npm run build`, publica `dist/` y arma las
+funciones de `netlify/functions/`. Para probar la función de publicar en tu máquina hace falta
+`netlify dev` (con `npm run dev` solo, el botón «Publicar» avisa que no está disponible).
 
 ## Herramientas
 
@@ -59,9 +62,12 @@ tests en `tests/` que usan una respuesta real de Overpass de Mina Clavero (`test
 
 ## Calles publicadas
 
-`npm run calles -- <zona> --bbox=oeste,sur,este,norte --localidades="Localidad A;Localidad B"`
-baja una vez las vías de la zona y las guarda en `public/data/calles/<zona>.geojson`, con su
-entrada en `public/data/calles/index.json` (bbox, localidades y fecha). Combina:
+Las calles publicadas están en `public/data/calles/`: un archivo por zona
+(`<zona>.geojson`) y un índice (`index.json`) con el recuadro, las localidades y la fecha de
+cada zona. Una zona puede tener varias localidades: una localidad nueva que se solapa o queda a
+menos de 1 km de una zona existente se suma a esa zona (así las manzanas del límite cierran).
+
+Cada zona combina:
 
 - **OpenStreetMap** (Overpass): calles, vías del tren, ríos, arroyos y espejos de agua.
 - **Overture Maps** (tema transportation, última versión del catálogo STAC, leída con
@@ -69,21 +75,99 @@ entrada en `public/data/calles/index.json` (bbox, localidades y fecha). Combina:
   no repiten una calle de OSM.
 
 Cada línea guarda su tipo (`highway=residential`, `railway=rail`, …), su fuente (`osm` u
-`overture`) y el id de origen. El script muestra cuántas calles aportó cada fuente en cada
-localidad. Los tramos de Overture sin tipo (`highway=unknown`) y los de servicio no se usan
-para las manzanas, pero se ven en la capa **Ver calles** (`C`) para revisarlos a ojo.
+`overture`) y el id de origen. Los tramos de Overture sin tipo (`highway=unknown`) y los de
+servicio no se usan para las manzanas, pero se ven en la capa **Ver calles** (`C`) para
+revisarlos a ojo.
+
+Hay tres formas de publicar o actualizar calles. Las tres terminan en un commit a `main`, y
+Netlify publica solo.
+
+### 1. Desde la app (administradores)
+
+Ajustes → **Publicar una localidad nueva**: localidad, provincia (Córdoba por defecto) y
+contraseña de administrador → **Publicar**. Dispara el workflow (2) y muestra el enlace al
+run en GitHub. Tarda unos 2 minutos, más 1 o 2 minutos de Netlify; «Ver si ya está» vuelve a
+leer el `index.json`. Hace falta configurar una vez el token y la contraseña (ver
+«Configurar la publicación desde la app»).
+
+Para el resto de los usuarios no cambia nada: «Descargar calles» (`D`) baja las calles de lo
+que se ve solo para su navegador.
+
+### 2. Workflow de GitHub Actions («Publicar calles»)
+
+En GitHub: pestaña **Actions** → **Publicar calles** → **Run workflow**, y elegí:
+
+- **modo `localidad`**: escribí la localidad y la provincia;
+- **modo `actualizar-todas`**: vuelve a bajar todas las zonas del `index.json` (por ejemplo,
+  después de cargar muchas calles en OSM).
+
+El workflow corre el script, valida que cada zona tenga calles y que ningún archivo pase de
+15 MB, y hace commit a `main`. Si algo falla (localidad que no existe o con nombre repetido,
+servidores caídos, archivo muy grande) termina en error con el motivo arriba del run y **no
+commitea nada**. El informe con los conteos por fuente queda en el resumen del run.
+
+### 3. A mano, con el script
+
+```bash
+npm run calles -- --localidad "Salsacate" --provincia "Córdoba"   # localidad nueva (o suma a una zona cercana)
+npm run calles -- --todas                                         # vuelve a bajar todas las zonas
+npm run calles -- traslasierra                                    # vuelve a bajar una zona
+```
+
+El script busca la localidad en OpenStreetMap (Nominatim, con User-Agent propio y un pedido
+por segundo como máximo). Si hay varias con ese nombre, muestra las opciones y corta: indicá
+la provincia. Si el pueblo no tiene el límite dibujado en OSM (es solo un punto, como
+Salsacate), usa el recuadro que estima Nominatim alrededor del punto y lo avisa. Al terminar
+muestra cuántas calles aportó cada fuente en cada localidad. Después hacé commit de
+`public/data/calles/` y push.
 
 ### Actualizar calles
 
 1. Cargá las calles que faltan en OpenStreetMap y esperá unos minutos a que lleguen a
    Overpass.
-2. Corré `npm run calles -- traslasierra` (para una zona que ya está en `index.json` no hace
-   falta repetir el bbox ni las localidades).
+2. Corré `npm run calles -- traslasierra` (o el workflow, con la localidad o en modo
+   `actualizar-todas`).
 3. Revisá los conteos que muestra el script: las calles nuevas tienen que sumar en la
    localidad donde las cargaste.
 4. Hacé commit de `public/data/calles/traslasierra.geojson` y `index.json` para que se
-   publiquen. Al abrir la app, ve que cambió la fecha del `index.json`, descarta las manzanas
-   precalculadas viejas y las vuelve a calcular con las calles nuevas.
+   publiquen (el workflow lo hace solo). Al abrir la app, ve que cambió la fecha del
+   `index.json`, descarta las manzanas precalculadas viejas y las vuelve a calcular con las
+   calles nuevas.
+
+### Configurar la publicación desde la app
+
+El botón de Ajustes llama a la función de Netlify `/api/publicar-localidad`
+(`netlify/functions/publicar-localidad.mts`), que pide la contraseña, valida el nombre
+(solo letras, espacios y guiones, hasta 60 caracteres) y dispara el workflow con la API de
+GitHub. El token y la contraseña viven solo en Netlify: nunca en el código ni en el navegador.
+
+**Crear el token de GitHub** (una vez):
+
+1. En GitHub, tu foto → **Settings** → **Developer settings** → **Personal access tokens** →
+   **Fine-grained tokens** → **Generate new token**.
+2. **Token name**: por ejemplo `netlify-publicar-calles`. **Expiration**: la que prefieras
+   (anotá la fecha: cuando venza, el botón va a avisar que el token no es válido).
+3. **Resource owner**: tu usuario. **Repository access**: **Only select repositories** →
+   `GeoJsonPro`.
+4. **Permissions** → **Repository permissions** → **Actions**: **Read and write**. Nada más
+   (GitHub agrega solo «Metadata: Read-only», que es obligatorio).
+5. **Generate token** y copialo: GitHub lo muestra una sola vez.
+
+**Cargar las variables en Netlify**:
+
+1. En Netlify, el sitio → **Site configuration** → **Environment variables** → **Add a
+   variable** → **Add a single variable**.
+2. `GITHUB_TOKEN_ACTIONS` = el token. Marcá **Contains secret values** y que esté disponible
+   al menos para **Functions**.
+3. `ADMIN_PASSWORD` = la contraseña de administrador (larga; compartila solo con quien publique
+   localidades). También **Contains secret values**.
+4. **Deploys** → **Trigger deploy** → **Deploy site**, para que la función tome las variables.
+
+Opcional: `GITHUB_REPO` (`dueño/repo`) si el repo cambia de nombre o de dueño.
+
+El workflow hace el commit con el token propio de Actions (`permissions: contents: write`).
+Si algún día protegés `main` para que no acepte pushes directos, hay que permitirle el push a
+GitHub Actions o el workflow va a fallar en el último paso.
 
 ## Datos
 

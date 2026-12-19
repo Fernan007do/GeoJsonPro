@@ -1,0 +1,106 @@
+# Publica las calles de una localidad (o actualiza todas las zonas) y hace
+# commit a main. Netlify publica solo cada push a main: acá no hay deploy.
+name: Publicar calles
+
+run-name: "Calles: ${{ inputs.modo == 'actualizar-todas' && 'actualizar todas las zonas' || inputs.localidad }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: Qué hacer
+        type: choice
+        options:
+          - localidad
+          - actualizar-todas
+        default: localidad
+      localidad:
+        description: Localidad (solo para el modo "localidad"), p. ej. Salsacate
+        type: string
+        required: false
+      provincia:
+        description: Provincia
+        type: string
+        default: Córdoba
+
+permissions:
+  contents: write
+
+# Un run por vez, para que dos publicaciones no se pisen el index.json.
+concurrency:
+  group: calles
+  cancel-in-progress: false
+
+jobs:
+  calles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Descargar calles
+        env:
+          MODO: ${{ inputs.modo }}
+          LOCALIDAD: ${{ inputs.localidad }}
+          PROVINCIA: ${{ inputs.provincia }}
+        run: |
+          if [ "$MODO" = "actualizar-todas" ]; then
+            npm run -s calles -- --todas
+          else
+            # El script valida el nombre (letras, espacios y guiones; hasta 60).
+            npm run -s calles -- --localidad "$LOCALIDAD" --provincia "$PROVINCIA"
+          fi
+
+      - name: Validar
+        run: |
+          node -e '
+            const fs = require("fs");
+            const dir = "public/data/calles";
+            const index = JSON.parse(fs.readFileSync(dir + "/index.json", "utf8"));
+            const errores = [];
+            for (const z of index.zonas) {
+              const archivo = dir + "/" + z.archivo;
+              if (!fs.existsSync(archivo)) { errores.push(`Falta el archivo ${z.archivo}.`); continue; }
+              const mb = fs.statSync(archivo).size / 1024 / 1024;
+              if (mb > 15) errores.push(`${z.archivo} pesa ${mb.toFixed(1)} MB (máximo 15 MB).`);
+              const fc = JSON.parse(fs.readFileSync(archivo, "utf8"));
+              const calles = fc.features.filter((f) => String(f.properties.tipo).startsWith("highway=")).length;
+              if (calles === 0) errores.push(`La zona ${z.id} no tiene calles.`);
+            }
+            if (errores.length) {
+              for (const e of errores) console.log(`::error title=No se publica::${e}`);
+              process.exit(1);
+            }
+            console.log(`OK: ${index.zonas.length} zona(s) validadas.`);
+          '
+
+      - name: Commit a main
+        env:
+          MODO: ${{ inputs.modo }}
+          LOCALIDAD: ${{ inputs.localidad }}
+        run: |
+          git add public/data/calles
+          if git diff --cached --quiet; then
+            echo "No cambió ninguna calle: no hay nada para publicar."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$MODO" = "actualizar-todas" ]; then MSG="Calles: actualizar todas las zonas"; else MSG="Calles: publicar $LOCALIDAD"; fi
+          git commit -m "$MSG"
+          # Si alguien hizo push mientras corría, reintentar sobre lo último.
+          for i in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git pull --rebase origin main
+          done
+          echo "::error title=No se pudo hacer push::main cambió varias veces mientras corría. Volvé a ejecutar el workflow."
+          exit 1

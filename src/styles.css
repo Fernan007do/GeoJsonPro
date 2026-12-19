@@ -762,3 +762,27 @@ ul.projects li.current {
   padding: 4px 8px;
   font-size: 12px;
 }
+
+/* ---------- Ajustes → Publicar una localidad nueva ---------- */
+.publish-locality summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.publish-locality form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.publish-locality form button {
+  align-self: flex-start;
+}
+.publish-msg {
+  margin-top: 8px;
+}
+.publish-msg p {
+  margin: 4px 0;
+}
+.publish-msg.error {
+  color: var(--danger);
+}

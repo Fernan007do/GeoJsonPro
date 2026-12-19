@@ -45,7 +45,7 @@ interface IndexJson {
 async function fetchPublished(): Promise<Zone[]> {
   try {
     // Sin caché HTTP: es chico y es lo que dice si cambiaron las calles.
-    const res = await fetch('data/calles/index.json', { cache: 'no-cache' });
+    const res = await fetch(`${import.meta.env.BASE_URL}data/calles/index.json`, { cache: 'no-cache' });
     if (!res.ok) return [];
     const j = (await res.json()) as IndexJson;
     return j.zonas.map((z) => ({
@@ -121,7 +121,7 @@ export async function zoneLines(z: Zone): Promise<ZoneLine[]> {
   let lines: ZoneLine[];
   if (z.tipo === 'publicada') {
     // La versión en la URL evita usar un archivo viejo de la caché del navegador.
-    const res = await fetch(`data/calles/${z.archivo}?v=${encodeURIComponent(z.version)}`);
+    const res = await fetch(`${import.meta.env.BASE_URL}data/calles/${z.archivo}?v=${encodeURIComponent(z.version)}`);
     if (!res.ok) throw new ZoneError(`No se pudo leer el archivo de calles de ${z.nombre} (error ${res.status}).`);
     const fc = (await res.json()) as {
       features: { properties: { tipo: string; fuente: Fuente }; geometry: { coordinates: Position[] } }[];

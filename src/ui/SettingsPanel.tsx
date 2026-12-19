@@ -6,6 +6,7 @@ import { ALL_HIGHWAYS, DEFAULT_HIGHWAYS } from '../services/overpassParse';
 import { busy, project, toast, updateSettings } from '../state/store';
 import { bbox as turfBbox } from '@turf/turf';
 import { EditableInput } from './EditableInput';
+import { PublishLocality } from './PublishLocality';
 
 const HIGHWAY_LABELS: Record<string, string> = {
   motorway: 'autopista',
@@ -194,6 +195,9 @@ export function SettingsPanel() {
         Localidad
         <EditableInput value={s.locality} placeholder="Ej.: Mina Clavero" onCommit={(v) => updateSettings({ locality: v })} />
       </label>
+
+      <h4>Calles publicadas</h4>
+      <PublishLocality />
     </div>
   );
 }

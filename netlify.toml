@@ -1,0 +1,11 @@
+# Netlify publica solo cada push a main.
+[build]
+  command = "npm test && npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[functions]
+  node_bundler = "esbuild"

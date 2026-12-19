@@ -4,14 +4,22 @@
  * no dependa de Overpass en cada clic.
  *
  * Uso:
- *   npm run calles -- <zona> --bbox=oeste,sur,este,norte --localidades="Villa Cura Brochero;Mina Clavero"
- *   npm run calles -- <zona>            (vuelve a bajar una zona que ya está en index.json)
+ *   npm run calles -- --localidad "Salsacate" [--provincia "Córdoba"]
+ *       Busca el límite de la localidad en OpenStreetMap. Si queda a menos de
+ *       1 km de una zona existente (o se solapa), se suma a esa zona; si no,
+ *       crea una zona nueva.
+ *   npm run calles -- --todas
+ *       Vuelve a bajar todas las zonas de index.json.
+ *   npm run calles -- <zona>
+ *       Vuelve a bajar una zona de index.json.
+ *   npm run calles -- <zona> --bbox=oeste,sur,este,norte --localidades="A;B"
+ *       Zona con un recuadro elegido a mano.
  *
  * Opciones:
- *   --sin-overture   solo OpenStreetMap
- *   --overture=<versión>  versión de Overture (por defecto, la última publicada)
+ *   --sin-overture          solo OpenStreetMap
+ *   --overture=<versión>    versión de Overture (por defecto, la última publicada)
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +27,18 @@ import { booleanPointInPolygon } from '@turf/turf';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { ALL_HIGHWAYS } from '../src/services/overpassParse.ts';
 import { clipLineToBBox, lengthMeters, midpoint, overlapsReference, roundLine } from '../src/geo/dedupeLines.ts';
+import {
+  bboxDe,
+  candidatos,
+  MARGEN_LOCALIDAD_DEG,
+  margen,
+  nombreValido,
+  problemasDeZona,
+  slug,
+  union,
+  zonasCercanas,
+  type ResultadoNominatim,
+} from './callesLib.ts';
 
 type BBox = [number, number, number, number];
 type Pos = number[];
@@ -33,8 +53,11 @@ interface Via {
 
 interface Localidad {
   nombre: string;
-  osm: string; // "r8200431"
+  osm: string; // "r8200431" (límite) o "n198418513" (pueblo que en OSM es solo un punto)
   bbox: BBox;
+  provincia?: string;
+  /** Sin límite dibujado en OSM: el recuadro es una estimación alrededor del punto. */
+  aproximada?: boolean;
 }
 
 interface Zona {
@@ -50,7 +73,8 @@ interface Zona {
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT_DIR = join(ROOT, 'public', 'data', 'calles');
 const INDEX = join(OUT_DIR, 'index.json');
-const UA = 'geojsonpro-calles/0.1 (script de descarga)';
+// Política de uso de Nominatim: User-Agent propio y un pedido por segundo.
+const UA = 'GeoJsonPro-calles/1.0 (script de descarga de calles por localidad)';
 
 /** Margen alrededor del bbox que se conserva de cada vía (~200 m), para que cierren las manzanas del borde. */
 const CLIP_MARGIN_DEG = 0.002;
@@ -70,13 +94,18 @@ const log = (...a: unknown[]) => console.error(...a);
 
 // ---------------------------------------------------------------- argumentos
 
+const FLAGS = new Set(['todas', 'sin-overture']);
+
+/** Acepta `--clave=valor` y `--clave valor`. */
 function parseArgs(argv: string[]) {
   const opts: Record<string, string | true> = {};
   const pos: string[] = [];
-  for (const a of argv) {
-    const m = /^--([^=]+)(?:=(.*))?$/.exec(a);
-    if (m) opts[m[1]] = m[2] ?? true;
-    else pos.push(a);
+  for (let i = 0; i < argv.length; i++) {
+    const m = /^--([^=]+)(?:=(.*))?$/.exec(argv[i]);
+    if (!m) pos.push(argv[i]);
+    else if (m[2] !== undefined) opts[m[1]] = m[2];
+    else if (!FLAGS.has(m[1]) && i + 1 < argv.length && !argv[i + 1].startsWith('--')) opts[m[1]] = argv[++i];
+    else opts[m[1]] = true;
   }
   return { zona: pos[0], opts };
 }
@@ -96,40 +125,83 @@ async function readIndex(): Promise<{ zonas: Zona[] }> {
   }
 }
 
-// ---------------------------------------------------------------- localidades
+// ---------------------------------------------------------------- localidades (Nominatim)
 
 interface LocalidadGeo extends Localidad {
   geometry: GeoJSON.Polygon | GeoJSON.MultiPolygon;
 }
 
-async function buscarLocalidad(nombre: string, zona: BBox): Promise<LocalidadGeo> {
-  const url = new URL('https://nominatim.openstreetmap.org/search');
-  url.search = new URLSearchParams({
-    q: nombre,
-    format: 'jsonv2',
-    polygon_geojson: '1',
-    viewbox: zona.join(','),
-    bounded: '1',
-    limit: '5',
-  }).toString();
-  const res = await fetch(url, { headers: { 'User-Agent': UA } });
-  if (!res.ok) throw new Error(`Nominatim respondió ${res.status} al buscar «${nombre}».`);
-  const list = (await res.json()) as {
-    osm_type: string;
-    osm_id: number;
-    name: string;
-    boundingbox: string[];
-    geojson: GeoJSON.Geometry;
-  }[];
-  const hit = list.find((e) => e.geojson.type === 'Polygon' || e.geojson.type === 'MultiPolygon');
-  if (!hit) throw new Error(`No encontré el límite de «${nombre}» dentro del bbox de la zona.`);
-  const [s, n, w, e] = hit.boundingbox.map(Number);
+let ultimoNominatim = 0;
+
+/** Pedido a Nominatim respetando su política (un pedido por segundo como máximo). */
+async function nominatim(path: string, params: Record<string, string>): Promise<ResultadoNominatim[]> {
+  const espera = ultimoNominatim + 1100 - Date.now();
+  if (espera > 0) await sleep(espera);
+  ultimoNominatim = Date.now();
+  const url = new URL(`https://nominatim.openstreetmap.org/${path}`);
+  url.search = new URLSearchParams({ format: 'jsonv2', polygon_geojson: '1', ...params }).toString();
+  const res = await fetch(url, { headers: { 'User-Agent': UA, 'Accept-Language': 'es' } });
+  if (!res.ok) throw new Error(`Nominatim (búsqueda de localidades) respondió con error ${res.status}. Probá de nuevo en un rato.`);
+  return (await res.json()) as ResultadoNominatim[];
+}
+
+function aLocalidad(r: ResultadoNominatim, provincia?: string): LocalidadGeo {
+  const bbox = bboxDe(r);
+  const [w, s, e, n] = bbox;
+  // Pueblo sin límite dibujado (solo un punto): se usa el recuadro que estima Nominatim.
+  const geometry: GeoJSON.Polygon | GeoJSON.MultiPolygon =
+    r.geojson.type === 'Point'
+      ? { type: 'Polygon', coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] }
+      : (r.geojson as unknown as GeoJSON.Polygon | GeoJSON.MultiPolygon);
   return {
-    nombre: hit.name,
-    osm: `${hit.osm_type[0]}${hit.osm_id}`,
-    bbox: [w, s, e, n],
-    geometry: hit.geojson as GeoJSON.Polygon | GeoJSON.MultiPolygon,
+    nombre: r.name,
+    osm: `${r.osm_type[0]}${r.osm_id}`,
+    bbox,
+    ...(provincia ? { provincia } : {}),
+    ...(r.geojson.type === 'Point' ? { aproximada: true } : {}),
+    geometry,
   };
+}
+
+/** Busca una localidad por nombre (y provincia). Corta con error si no hay una sola. */
+async function buscarPorNombre(nombre: string, provincia?: string): Promise<LocalidadGeo> {
+  const q = [nombre, provincia, 'Argentina'].filter(Boolean).join(', ');
+  const lista = await nominatim('search', { q, countrycodes: 'ar', limit: '20' });
+  const ok = candidatos(lista, nombre, provincia);
+  if (ok.length === 0) {
+    const parecidos = lista.slice(0, 5).map((r) => `  - ${r.display_name}`);
+    throw new Error(
+      `No encontré en OpenStreetMap una localidad (ciudad, pueblo o paraje) llamada «${nombre}»${provincia ? ` en ${provincia}` : ''}.` +
+        (parecidos.length ? `\nResultados parecidos:\n${parecidos.join('\n')}` : '') +
+        `\nRevisá cómo está escrita (con tildes, como figura en el mapa)${provincia ? '' : ' o indicá la provincia con --provincia'}.`,
+    );
+  }
+  if (ok.length > 1) {
+    const opciones = ok.map((r) => `  - ${r.display_name} (OSM ${r.osm_type} ${r.osm_id})`);
+    throw new Error(
+      `Hay ${ok.length} localidades llamadas «${nombre}»${provincia ? ` en ${provincia}` : ''}:\n${opciones.join('\n')}\n` +
+        'Indicá la provincia con --provincia (o elegí el nombre exacto) para saber cuál querés.',
+    );
+  }
+  return aLocalidad(ok[0], provincia);
+}
+
+/** Vuelve a pedir una localidad ya conocida por su id de OSM ("r8200431"). */
+async function buscarPorId(l: Localidad): Promise<LocalidadGeo> {
+  const lista = await nominatim('lookup', { osm_ids: l.osm.toUpperCase() });
+  const r = lista[0];
+  if (!r) throw new Error(`Ya no encuentro «${l.nombre}» (OSM ${l.osm}) en OpenStreetMap.`);
+  // Si en OSM no tiene límite, se mantiene el recuadro con el que se publicó.
+  const loc = { ...aLocalidad(r, l.provincia), nombre: l.nombre };
+  return loc;
+}
+
+/** Busca una localidad dentro del recuadro de una zona (zonas armadas a mano con --localidades). */
+async function buscarEnZona(nombre: string, zona: BBox): Promise<LocalidadGeo> {
+  const lista = await nominatim('search', { q: nombre, viewbox: zona.join(','), bounded: '1', limit: '5' });
+  const r = lista.find((e) => e.geojson?.type === 'Polygon' || e.geojson?.type === 'MultiPolygon');
+  if (!r) throw new Error(`No encontré el límite de «${nombre}» dentro del bbox de la zona.`);
+  return aLocalidad(r);
 }
 
 // ---------------------------------------------------------------- OpenStreetMap
@@ -299,29 +371,17 @@ function fila(nombre: string, c: ReturnType<typeof contar>) {
   return `  ${nombre.padEnd(22)} calles OSM ${f(c.osm.calles)} · calles Overture ${f(c.overture.calles)} · otras (tren/agua) ${f(c.osm.otras)}`;
 }
 
-// ---------------------------------------------------------------- principal
+// ---------------------------------------------------------------- generar una zona
 
-async function main() {
-  const { zona, opts } = parseArgs(process.argv.slice(2));
-  if (!zona || !/^[a-z0-9-]+$/.test(zona))
-    throw new Error('Falta el nombre de la zona (minúsculas, números y guiones). Ej.: npm run calles -- traslasierra --bbox=-65.05,-31.78,-64.98,-31.68');
+interface Generada {
+  entrada: Zona;
+  contenido: string;
+  informe: string[];
+}
 
-  const index = await readIndex();
-  const previa = index.zonas.find((z) => z.id === zona);
-  const bbox = typeof opts.bbox === 'string' ? parseBBox(opts.bbox) : previa?.bbox;
-  if (!bbox) throw new Error(`La zona «${zona}» no está en index.json: pasá --bbox=oeste,sur,este,norte.`);
-  const nombres =
-    typeof opts.localidades === 'string'
-      ? opts.localidades.split(';').map((s) => s.trim()).filter(Boolean)
-      : (previa?.localidades.map((l) => l.nombre) ?? []);
-
-  log(`Zona «${zona}», bbox ${bbox.join(',')}`);
-  const localidades: LocalidadGeo[] = [];
-  for (const n of nombres) {
-    localidades.push(await buscarLocalidad(n, bbox));
-    await sleep(1100); // política de uso de Nominatim: 1 pedido por segundo
-  }
-
+/** Baja y combina las vías de una zona. No escribe nada: valida y devuelve el resultado. */
+async function generarZona(id: string, bbox: BBox, localidades: LocalidadGeo[], opts: Record<string, string | true>): Promise<Generada> {
+  log(`\nZona «${id}» (${localidades.map((l) => l.nombre).join(', ') || 'sin localidades'}), bbox ${bbox.join(',')}`);
   log('Descargando OpenStreetMap…');
   const osm = await descargarOsm(bbox);
   log(`  ${osm.length} vías`);
@@ -378,7 +438,7 @@ async function main() {
       vias.push({ ...v, coords });
     }
 
-  const archivo = `${zona}.geojson`;
+  const archivo = `${id}.geojson`;
   const lineas = vias.map((v) =>
     JSON.stringify({
       type: 'Feature',
@@ -387,36 +447,147 @@ async function main() {
     }),
   );
   const contenido = `{"type":"FeatureCollection","features":[\n${lineas.join(',\n')}\n]}\n`;
-  await mkdir(OUT_DIR, { recursive: true });
-  await writeFile(join(OUT_DIR, archivo), contenido);
+
+  const calles = vias.filter((v) => v.tipo.startsWith('highway=')).length;
+  const problemas = problemasDeZona(id, calles, Buffer.byteLength(contenido));
+  if (problemas.length) throw new Error(problemas.join('\n'));
 
   const entrada: Zona = {
-    id: zona,
+    id,
     archivo,
     bbox,
-    localidades: localidades.map(({ nombre, osm, bbox }) => ({ nombre, osm, bbox })),
+    localidades: localidades.map(({ nombre, osm, bbox, provincia, aproximada }) => ({
+      nombre,
+      osm,
+      bbox,
+      ...(provincia ? { provincia } : {}),
+      ...(aproximada ? { aproximada } : {}),
+    })),
     generado: new Date().toISOString(),
     overture: release,
     vias: { osm: vias.filter((v) => v.fuente === 'osm').length, overture: vias.filter((v) => v.fuente === 'overture').length },
   };
-  index.zonas = [...index.zonas.filter((z) => z.id !== zona), entrada].sort((a, b) => a.id.localeCompare(b.id));
+
+  const informe: string[] = [];
+  informe.push(`Zona «${id}» → public/data/calles/${archivo} (${(Buffer.byteLength(contenido) / 1024 / 1024).toFixed(2)} MB, ${vias.length} líneas)`);
+  if (release !== null) {
+    informe.push(`Overture ${release}: ${ov.total} tramos en el bbox`);
+    informe.push(`  ${ov.deOsm} tomados de OSM → descartados por id (${ov.deOsmAusentes} de ellos ya no están en OSM o son de tipos que no se bajan)`);
+    informe.push(`  ${ov.otras} de otras fuentes → ${ov.duplicadas} repiten una vía de OSM, ${ov.otras - ov.duplicadas} se agregan`);
+  }
+  informe.push('Por localidad (una vía cuenta donde cae su punto medio; Overture cuenta tramos, OSM cuenta ways):');
+  for (const l of localidades)
+    informe.push(fila(l.aproximada ? `${l.nombre} (aprox.)` : l.nombre, contar(vias, (p) => booleanPointInPolygon(p, l.geometry))));
+  if (localidades.some((l) => l.aproximada))
+    informe.push('  (aprox.: sin límite dibujado en OSM; se cuenta el recuadro estimado alrededor del punto del pueblo)');
+  informe.push(fila('Toda la zona', contar(vias, () => true)));
+  return { entrada, contenido, informe };
+}
+
+/** Localidades de una zona existente, con su límite actual. */
+async function localidadesDe(z: Zona): Promise<LocalidadGeo[]> {
+  const out: LocalidadGeo[] = [];
+  for (const l of z.localidades) out.push(l.osm ? await buscarPorId(l) : await buscarEnZona(l.nombre, z.bbox));
+  return out;
+}
+
+// ---------------------------------------------------------------- principal
+
+interface Plan {
+  generar: { id: string; bbox: BBox; localidades: LocalidadGeo[] }[];
+  /** Zonas que quedan unidas a otra y se borran. */
+  borrar: string[];
+}
+
+async function planLocalidad(nombre: string, provincia: string | undefined, zonas: Zona[]): Promise<Plan> {
+  const loc = await buscarPorNombre(nombre, provincia);
+  log(`Localidad: ${loc.nombre} (OSM ${loc.osm}), recuadro ${loc.bbox.map((x) => x.toFixed(4)).join(',')}`);
+  if (loc.aproximada)
+    log('  Aviso: en OpenStreetMap no tiene el límite dibujado (es solo un punto); uso el recuadro estimado alrededor del punto.');
+  const cercanas = zonasCercanas(zonas, loc.bbox);
+  if (cercanas.length === 0) {
+    let id = slug(loc.nombre) || 'zona';
+    for (let i = 2; zonas.some((z) => z.id === id); i++) id = `${slug(loc.nombre)}-${i}`;
+    log(`No hay zonas a menos de 1 km: zona nueva «${id}».`);
+    return { generar: [{ id, bbox: margen(loc.bbox, MARGEN_LOCALIDAD_DEG), localidades: [loc] }], borrar: [] };
+  }
+  // Se suma a la (primera) zona cercana; si toca varias, quedan todas unidas en una.
+  const destino = cercanas[0];
+  log(
+    cercanas.length === 1
+      ? `Está a menos de 1 km de la zona «${destino.id}» (o se solapa): se suma a esa zona.`
+      : `Toca las zonas ${cercanas.map((z) => `«${z.id}»`).join(', ')}: quedan unidas en «${destino.id}».`,
+  );
+  const localidades: LocalidadGeo[] = [];
+  for (const z of cercanas) for (const l of await localidadesDe(z)) if (!localidades.some((x) => x.osm === l.osm)) localidades.push(l);
+  if (!localidades.some((x) => x.osm === loc.osm)) localidades.push(loc);
+  const bbox = union([...cercanas.map((z) => z.bbox), margen(loc.bbox, MARGEN_LOCALIDAD_DEG)]);
+  return { generar: [{ id: destino.id, bbox, localidades }], borrar: cercanas.slice(1).map((z) => z.id) };
+}
+
+async function main() {
+  const { zona, opts } = parseArgs(process.argv.slice(2));
+  const index = await readIndex();
+  let plan: Plan;
+
+  if (opts.todas) {
+    if (index.zonas.length === 0) throw new Error('No hay zonas en index.json para actualizar.');
+    plan = { generar: [], borrar: [] };
+    for (const z of index.zonas) plan.generar.push({ id: z.id, bbox: z.bbox, localidades: await localidadesDe(z) });
+  } else if (typeof opts.localidad === 'string') {
+    const nombre = opts.localidad.trim().replace(/\s+/g, ' ');
+    if (!nombre) throw new Error('Falta el nombre de la localidad.');
+    if (!nombreValido(nombre)) throw new Error(`«${nombre}» no es un nombre válido: solo letras, espacios y guiones (hasta 60 caracteres).`);
+    if (typeof opts.provincia === 'string' && opts.provincia.trim() && !nombreValido(opts.provincia))
+      throw new Error(`«${opts.provincia}» no es una provincia válida: solo letras, espacios y guiones.`);
+    plan = await planLocalidad(nombre, typeof opts.provincia === 'string' ? opts.provincia.trim() || undefined : undefined, index.zonas);
+  } else {
+    if (!zona || !/^[a-z0-9-]+$/.test(zona))
+      throw new Error(
+        'Indicá qué bajar. Ejemplos:\n' +
+          '  npm run calles -- --localidad "Salsacate" --provincia "Córdoba"\n' +
+          '  npm run calles -- --todas\n' +
+          '  npm run calles -- traslasierra',
+      );
+    const previa = index.zonas.find((z) => z.id === zona);
+    const bbox = typeof opts.bbox === 'string' ? parseBBox(opts.bbox) : previa?.bbox;
+    if (!bbox) throw new Error(`La zona «${zona}» no está en index.json: usá --localidad o pasá --bbox=oeste,sur,este,norte.`);
+    let localidades: LocalidadGeo[];
+    if (typeof opts.localidades === 'string') {
+      localidades = [];
+      for (const n of opts.localidades.split(';').map((s) => s.trim()).filter(Boolean)) localidades.push(await buscarEnZona(n, bbox));
+    } else localidades = previa ? await localidadesDe(previa) : [];
+    plan = { generar: [{ id: zona, bbox, localidades }], borrar: [] };
+  }
+
+  // Primero se genera y valida todo; recién al final se escribe (si algo falla, no cambia nada).
+  const hechas: Generada[] = [];
+  for (const g of plan.generar) hechas.push(await generarZona(g.id, g.bbox, g.localidades, opts));
+
+  await mkdir(OUT_DIR, { recursive: true });
+  for (const h of hechas) await writeFile(join(OUT_DIR, h.entrada.archivo), h.contenido);
+  for (const id of plan.borrar) {
+    const z = index.zonas.find((x) => x.id === id);
+    if (z) await rm(join(OUT_DIR, z.archivo), { force: true });
+  }
+  const nuevas = new Set([...hechas.map((h) => h.entrada.id), ...plan.borrar]);
+  index.zonas = [...index.zonas.filter((z) => !nuevas.has(z.id)), ...hechas.map((h) => h.entrada)].sort((a, b) =>
+    a.id.localeCompare(b.id),
+  );
   await writeFile(INDEX, JSON.stringify(index, null, 2) + '\n');
 
-  // Informe
-  const out: string[] = [];
-  out.push(`\nZona «${zona}» → public/data/calles/${archivo} (${(Buffer.byteLength(contenido) / 1024 / 1024).toFixed(2)} MB, ${vias.length} líneas)`);
-  if (release !== null) {
-    out.push(`Overture ${release}: ${ov.total} tramos en el bbox`);
-    out.push(`  ${ov.deOsm} tomados de OSM → descartados por id (${ov.deOsmAusentes} de ellos ya no están en OSM o son de tipos que no se bajan)`);
-    out.push(`  ${ov.otras} de otras fuentes → ${ov.duplicadas} repiten una vía de OSM, ${ov.otras - ov.duplicadas} se agregan`);
-  }
-  out.push('Por localidad (una vía cuenta donde cae su punto medio; Overture cuenta tramos, OSM cuenta ways):');
-  for (const l of localidades) out.push(fila(l.nombre, contar(vias, (p) => booleanPointInPolygon(p, l.geometry))));
-  out.push(fila('Toda la zona', contar(vias, () => true)));
-  console.log(out.join('\n'));
+  const informe = hechas.flatMap((h) => ['', ...h.informe]);
+  if (plan.borrar.length) informe.push('', `Zonas unidas (se borraron sus archivos): ${plan.borrar.join(', ')}`);
+  console.log(informe.join('\n'));
+  // En GitHub Actions, el informe queda también en el resumen del run.
+  if (process.env.GITHUB_STEP_SUMMARY)
+    await appendFile(process.env.GITHUB_STEP_SUMMARY, `## Calles publicadas\n\n\`\`\`\n${informe.join('\n').trim()}\n\`\`\`\n`);
 }
 
 main().catch((e) => {
-  console.error(`Error: ${(e as Error).message}`);
+  const msg = (e as Error).message;
+  console.error(`\nError: ${msg}`);
+  // En GitHub Actions, que el motivo se vea arriba del run.
+  if (process.env.GITHUB_ACTIONS) console.log(`::error title=No se publicaron calles::${msg.replace(/%/g, '%25').replace(/\n/g, '%0A')}`);
   process.exit(1);
 });
