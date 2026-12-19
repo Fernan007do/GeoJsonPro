@@ -37,6 +37,35 @@
         "osm": 1468,
         "overture": 68
       }
+    },
+    {
+      "id": "villa-dolores",
+      "archivo": "villa-dolores.geojson",
+      "bbox": [
+        -65.221036,
+        -31.975249,
+        -65.136365,
+        -31.927655
+      ],
+      "localidades": [
+        {
+          "nombre": "Villa Dolores",
+          "osm": "r9468610",
+          "bbox": [
+            -65.2160363,
+            -31.9702489,
+            -65.1413653,
+            -31.9326549
+          ],
+          "provincia": "Córdoba"
+        }
+      ],
+      "generado": "2026-12-19T19:19:56.018Z",
+      "overture": "2026-12-16.0",
+      "vias": {
+        "osm": 1244,
+        "overture": 14
+      }
     }
   ]
 }
