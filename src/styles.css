@@ -728,3 +728,37 @@ ul.projects li.current {
   pointer-events: none;
   z-index: 5;
 }
+
+/* ---------- Capa «Ver calles» ---------- */
+.streets-legend {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 260px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+}
+.streets-legend .title {
+  font-weight: 600;
+}
+.streets-legend .swatch-line {
+  display: inline-block;
+  width: 22px;
+  height: 2px;
+  vertical-align: middle;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+.streets-legend .swatch-line.thick {
+  height: 4px;
+}
+.street-popup .maplibregl-popup-content {
+  padding: 4px 8px;
+  font-size: 12px;
+}

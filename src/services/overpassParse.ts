@@ -23,13 +23,13 @@ export const DEFAULT_HIGHWAYS = [
 /** Todos los tipos que se ofrecen en Ajustes (incluye los apagados por defecto). */
 export const ALL_HIGHWAYS = [...DEFAULT_HIGHWAYS, 'service', 'road', 'footway', 'path', 'steps', 'cycleway'];
 
-export function buildOverpassQuery(b: BBox, highways: string[]): string {
+export function buildOverpassQuery(b: BBox, highways: string[], timeoutSec = 25): string {
   const bb = `(${b[1]},${b[0]},${b[3]},${b[2]})`;
   const hw = highways.length
     ? `way["highway"~"^(${highways.map((h) => h.replace(/[^a-z_]/g, '')).join('|')})$"]${bb};`
     : '';
   return (
-    `[out:json][timeout:25];(` +
+    `[out:json][timeout:${timeoutSec}];(` +
     hw +
     `way["railway"~"^(rail|light_rail|narrow_gauge|tram|subway|disused|abandoned)$"]${bb};` +
     `way["waterway"~"^(river|stream|canal|drain|ditch|riverbank)$"]${bb};` +
@@ -66,22 +66,48 @@ function toLine(geom: (OsmGeomPoint | null)[] | undefined): Position[][] {
   return out;
 }
 
+/** Vía con su tipo, p. ej. "highway=residential", "railway=rail", "waterway=river", "natural=water". */
+export interface TypedLine {
+  tipo: string;
+  coords: Position[];
+}
+
+function tipoDe(tags: Record<string, string> = {}): string {
+  for (const k of ['highway', 'railway', 'waterway', 'natural']) if (tags[k]) return `${k}=${tags[k]}`;
+  return 'otro';
+}
+
+/** Convierte la respuesta de Overpass (`out geom`) en polilíneas [lon, lat] con su tipo. */
+export function parseOverpassTyped(json: { elements?: OsmElement[] }): TypedLine[] {
+  const out: TypedLine[] = [];
+  for (const el of json.elements ?? []) {
+    const tipo = tipoDe(el.tags);
+    if (el.type === 'way') for (const c of toLine(el.geometry)) out.push({ tipo, coords: c });
+    else if (el.type === 'relation')
+      for (const m of el.members ?? []) if (m.type === 'way') for (const c of toLine(m.geometry)) out.push({ tipo, coords: c });
+  }
+  return out;
+}
+
+/**
+ * ¿Esta vía se usa como borde de manzana con los tipos de calle elegidos?
+ * Las vías del tren, ríos y espejos de agua se usan siempre; las calles, solo
+ * si su tipo está en la lista (los tramos de Overture sin tipo, "unknown", no).
+ */
+export function usesLine(tipo: string, highways: ReadonlySet<string>): boolean {
+  if (!tipo.startsWith('highway=')) return tipo !== 'otro';
+  return highways.has(tipo.slice('highway='.length));
+}
+
 /**
  * Convierte la respuesta de Overpass (`out geom`) en polilíneas [lon, lat].
  * Si se pasa `highways`, descarta las calles de otros tipos.
  */
 export function parseOverpass(json: { elements?: OsmElement[] }, highways?: string[]): Position[][] {
-  const lines: Position[][] = [];
   const allowed = highways ? new Set(highways) : null;
-  for (const el of json.elements ?? []) {
-    const hw = el.tags?.highway;
-    if (allowed && hw && !allowed.has(hw)) continue;
-    if (el.type === 'way') lines.push(...toLine(el.geometry));
-    else if (el.type === 'relation') {
-      for (const m of el.members ?? []) if (m.type === 'way') lines.push(...toLine(m.geometry));
-    }
-  }
-  return lines;
+  return parseOverpassTyped(json)
+    .filter((l) => !allowed || !l.tipo.startsWith('highway=') || allowed.has(l.tipo.slice('highway='.length)))
+    .map((l) => l.coords);
 }
 
 /** Tamaño de celda de la grilla de caché, en grados (~500 m). */
@@ -104,51 +130,4 @@ export function cellQuery(lon: number, lat: number, marginDeg: number): { key: s
       r((cy + 1) * CELL_DEG + marginDeg),
     ],
   };
-}
-
-/** Tamaño de los "mosaicos" que se descargan con «Descargar calles de lo que veo» (~3 km). */
-export const TILE_DEG = 0.03;
-
-/** Índices de los mosaicos alineados a la grilla que tocan un bbox. */
-export function tilesForBBox(b: BBox): { key: string; bbox: BBox }[] {
-  const r = (x: number) => Math.round(x * 1e6) / 1e6;
-  const eps = 1e-9;
-  const x0 = Math.floor(b[0] / TILE_DEG);
-  const x1 = Math.floor((b[2] - eps) / TILE_DEG);
-  const y0 = Math.floor(b[1] / TILE_DEG);
-  const y1 = Math.floor((b[3] - eps) / TILE_DEG);
-  const out: { key: string; bbox: BBox }[] = [];
-  for (let x = x0; x <= x1; x++)
-    for (let y = y0; y <= y1; y++)
-      out.push({
-        key: `${x},${y}`,
-        bbox: [r(x * TILE_DEG), r(y * TILE_DEG), r((x + 1) * TILE_DEG), r((y + 1) * TILE_DEG)],
-      });
-  return out;
-}
-
-/**
- * Junta las líneas de varios mosaicos que tocan un bbox, sin repetir
- * (una calle que cruza el borde entre mosaicos viene en los dos).
- */
-export function linesInBBox(groups: Position[][][], b: BBox): Position[][] {
-  const seen = new Set<string>();
-  const out: Position[][] = [];
-  for (const lines of groups) {
-    for (const line of lines) {
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      for (const [x, y] of line) {
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
-      if (maxX < b[0] || minX > b[2] || maxY < b[1] || minY > b[3]) continue;
-      const key = line.map((p) => `${p[0]},${p[1]}`).join(';');
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(line);
-    }
-  }
-  return out;
 }

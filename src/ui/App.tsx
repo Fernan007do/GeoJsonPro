@@ -8,6 +8,8 @@ import { Sidebar } from './Sidebar';
 import { Toasts } from './Toasts';
 import { ActiveTerritory } from './ActiveTerritory';
 import { ExportDialog, PrintDialog, ProjectsDialog } from './Dialogs';
+import { StreetsLegend } from './StreetsLegend';
+import { showStreets } from '../streets/layer';
 
 export type DialogName = 'export' | 'print' | 'projects' | null;
 export const dialog = signal<DialogName>(null);
@@ -62,6 +64,7 @@ function onKey(e: KeyboardEvent) {
   else if (k === 'l') tool.value = 'cutline';
   else if (k === 'u') mergeSelected();
   else if (k === 'd') downloadVisibleStreets();
+  else if (k === 'c') showStreets.value = !showStreets.value;
   else if (e.key === 'Delete' || e.key === 'Backspace') {
     e.preventDefault();
     deleteSelected();
@@ -89,6 +92,7 @@ export function App() {
         <div class="map-wrap">
           <div ref={mapRef} class="map" />
           <ActiveTerritory />
+          {showStreets.value && <StreetsLegend />}
           {busy.value && (
             <div class="busy">
               <span class="spinner" /> {busy.value}

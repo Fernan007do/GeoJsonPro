@@ -14,6 +14,7 @@
   "dependencies": {
     "@preact/signals": "^2.12.0",
     "@turf/turf": "^7.5.1",
+    "flatbush": "^4.10.0",
     "maplibre-gl": "^6.22.0",
     "polylabel": "^2.1.0",
     "preact": "^11.3.0",

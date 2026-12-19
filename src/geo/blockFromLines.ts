@@ -74,6 +74,28 @@ export function blockFromLines(input: BlockInput): BlockResult {
   // Si la cara se sale del área descargada, puede haber calles que no vimos.
   if (!best.every(inData)) return { ok: false, reason: 'incomplete' };
 
+  return finishBlock(best, bestArea, cuts, proj, input);
+}
+
+export interface FinishOptions {
+  click: [number, number];
+  shrinkMeters: number;
+  cutShrinkMeters?: number;
+  simplifyMeters: number;
+}
+
+/**
+ * De la cara (ya elegida) a la manzana: encoger (distinto desde calles y desde
+ * líneas de corte), recortar entradas, quedarse con la pieza del clic y
+ * simplificar. `best` (la cara) y `cuts` están en la proyección `proj`.
+ */
+export function finishBlock(
+  best: XY[],
+  bestArea: number,
+  cuts: XY[][],
+  proj: ReturnType<typeof makeLocalProjection>,
+  input: FinishOptions,
+): BlockResult {
   const ringLL = best.map(([x, y]) => proj.toLonLat(x, y));
   const face: Feature<Polygon> = {
     type: 'Feature',

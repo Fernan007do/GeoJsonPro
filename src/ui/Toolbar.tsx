@@ -19,6 +19,7 @@ import {
 } from '../state/store';
 import { dialog } from './App';
 import { Search } from './Search';
+import { showStreets } from '../streets/layer';
 
 const TOOLS: { id: Tool; label: string; key: string; icon: string; title: string }[] = [
   { id: 'select', label: 'Seleccionar', key: 'V', icon: '➤', title: 'Seleccionar y editar (V)' },
@@ -105,6 +106,13 @@ export function Toolbar() {
           title="Descargar de una vez las calles de todo lo que se ve en el mapa, para que las manzanas salgan al instante (D)"
         >
           ⤓ Descargar calles <kbd>D</kbd>
+        </button>
+        <button
+          class={`tool ${showStreets.value ? 'active' : ''}`}
+          onClick={() => (showStreets.value = !showStreets.value)}
+          title="Mostrar las calles locales coloreadas por fuente, para ver dónde falta cargar calles en OpenStreetMap (C)"
+        >
+          Ver calles <kbd>C</kbd>
         </button>
       </div>
 

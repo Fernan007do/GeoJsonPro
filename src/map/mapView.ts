@@ -12,6 +12,8 @@ import { roundGeometry } from '../geo/round';
 import { BLOCK_KEY, TERRITORY_KEY, type Project } from '../state/types';
 import { project, replaceGeometry, selection, tool, toast, type Tool } from '../state/store';
 import { addCutLineFromDrawing, addPolygonFromDrawing, createBlockAt } from './actions';
+import { showStreets, STREET_COLORS, streetsLayerData, streetTooltip, type StreetProps } from '../streets/layer';
+import { zones } from '../streets/zones';
 
 export const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 export const INITIAL_CENTER: [number, number] = [-65.01, -31.72];
@@ -42,7 +44,7 @@ export function mountMap(container: HTMLElement): () => void {
     style: STYLE_URL,
     center: INITIAL_CENTER,
     zoom: INITIAL_ZOOM,
-    attributionControl: { compact: false },
+    attributionControl: { compact: false, customAttribution: 'Calles: © OpenStreetMap, Overture Maps Foundation' },
     canvasContextAttributes: { preserveDrawingBuffer: false },
   });
   mapInstance = map;
@@ -57,7 +59,7 @@ export function mountMap(container: HTMLElement): () => void {
   map.on('load', () => {
     addLayers(map);
     const draw = setupDraw(map);
-    disposers.push(...bindData(map), bindDraw(map, draw), bindClicks(map), bindSpacePan(map), bindBoxSelect(map));
+    disposers.push(...bindData(map), bindStreets(map), bindDraw(map, draw), bindClicks(map), bindSpacePan(map), bindBoxSelect(map));
   });
 
   return () => {
@@ -73,6 +75,7 @@ function addLayers(map: MLMap) {
   map.addSource('cuts', { type: 'geojson', data: EMPTY });
   map.addSource('labels-terr', { type: 'geojson', data: EMPTY });
   map.addSource('labels-block', { type: 'geojson', data: EMPTY });
+  map.addSource('streets', { type: 'geojson', data: EMPTY });
 
   map.addLayer({ id: 'ref-fill', type: 'fill', source: 'ref', paint: { 'fill-color': '#495057', 'fill-opacity': 0.06 } });
   map.addLayer({
@@ -80,6 +83,26 @@ function addLayers(map: MLMap) {
     type: 'line',
     source: 'ref',
     paint: { 'line-color': '#495057', 'line-width': 1, 'line-dasharray': [3, 2], 'line-opacity': 0.8 },
+  });
+  // Capa «Calles por fuente» (debajo de los polígonos).
+  map.addLayer({
+    id: 'streets-line',
+    type: 'line',
+    source: 'streets',
+    layout: { visibility: 'none', 'line-cap': 'round' },
+    paint: {
+      'line-color': ['match', ['get', 'clase'], 'overture', STREET_COLORS.overture, 'sinTipo', STREET_COLORS.sinTipo, STREET_COLORS.osm],
+      'line-width': ['interpolate', ['linear'], ['zoom'], 13, ['case', ['==', ['get', 'clase'], 'osm'], 1, 2.5], 18, ['case', ['==', ['get', 'clase'], 'osm'], 3, 6]],
+      // Las que no se usan para las manzanas (por el tipo de calle), más tenues.
+      'line-opacity': ['case', ['get', 'uso'], 0.9, 0.35],
+    },
+  });
+  map.addLayer({
+    id: 'streets-hit',
+    type: 'line',
+    source: 'streets',
+    layout: { visibility: 'none' },
+    paint: { 'line-color': '#000', 'line-width': 12, 'line-opacity': 0.01 },
   });
   map.addLayer({
     id: 'polys-fill',
@@ -216,6 +239,41 @@ function bindData(map: MLMap): (() => void)[] {
     untracked(() => fitProject(p));
   });
   return [d1, d2, d3, d4];
+}
+
+/** Capa «Calles por fuente»: datos, visibilidad y cartel al pasar el mouse. */
+function bindStreets(map: MLMap): () => void {
+  let seq = 0;
+  const popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: 'street-popup', offset: 8 });
+  const dispose = effect(() => {
+    const on = showStreets.value;
+    const highways = project.value.settings.highways;
+    void zones.value; // recargar si cambian las zonas
+    for (const id of ['streets-line', 'streets-hit']) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+    if (!on) {
+      popup.remove();
+      return;
+    }
+    const mine = ++seq;
+    void streetsLayerData(highways).then((fc) => {
+      if (mine === seq) setSource(map, 'streets', fc);
+    });
+  });
+
+  const onMove = (e: MapMouseEvent & { features?: { properties: unknown }[] }) => {
+    const f = e.features?.[0];
+    if (!f) return;
+    popup.setLngLat(e.lngLat).setText(streetTooltip(f.properties as StreetProps)).addTo(map);
+  };
+  const onLeave = () => popup.remove();
+  map.on('mousemove', 'streets-hit', onMove);
+  map.on('mouseleave', 'streets-hit', onLeave);
+  return () => {
+    dispose();
+    popup.remove();
+    map.off('mousemove', 'streets-hit', onMove);
+    map.off('mouseleave', 'streets-hit', onLeave);
+  };
 }
 
 export function fitProject(p: Project = project.value) {

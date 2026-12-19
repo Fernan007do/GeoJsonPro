@@ -74,6 +74,8 @@ function PropertiesPanel() {
             <tr><td><kbd>P</kbd></td><td>Polígono libre</td></tr>
             <tr><td><kbd>L</kbd></td><td>Línea de corte</td></tr>
             <tr><td><kbd>U</kbd></td><td>Unir seleccionados</td></tr>
+            <tr><td><kbd>D</kbd></td><td>Descargar calles de lo que se ve</td></tr>
+            <tr><td><kbd>C</kbd></td><td>Ver calles por fuente</td></tr>
             <tr><td><kbd>Supr</kbd></td><td>Borrar seleccionados</td></tr>
             <tr><td><kbd>Shift</kbd>+clic</td><td>Selección múltiple</td></tr>
             <tr><td><kbd>Shift</kbd>+arrastrar</td><td>Seleccionar con un cuadro</td></tr>
