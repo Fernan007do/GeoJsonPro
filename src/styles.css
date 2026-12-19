@@ -720,3 +720,11 @@ ul.projects li.current {
   width: 100%;
   margin: 6px 0 2px;
 }
+/* Selección con cuadro (Shift + arrastrar). */
+.box-select {
+  position: absolute;
+  border: 1.5px dashed var(--accent);
+  background: rgba(25, 113, 194, 0.12);
+  pointer-events: none;
+  z-index: 5;
+}

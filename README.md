@@ -22,7 +22,7 @@ Al hacer push a `main`, el workflow `.github/workflows/deploy.yml` publica en Gi
 | `M` | **Manzana**: clic dentro de una manzana → polígono que la contornea |
 | `P` | **Polígono libre**, punto a punto |
 | `L` | **Línea de corte**: calle o límite que falta en OpenStreetMap. Si cruza la manzana, la divide; si entra y termina adentro (una entrada, un pasillo), se recorta de la manzana |
-| `V` | **Seleccionar / editar**: mover vértices y polígonos; `Shift`+clic para selección múltiple |
+| `V` | **Seleccionar / editar**: mover vértices y polígonos; `Shift`+clic para selección múltiple; `Shift`+arrastrar para seleccionar con un cuadro |
 | `U` | **Unir** los seleccionados |
 | `Espacio` | Mantenerla apretada y arrastrar: mover el mapa con cualquier herramienta, sin cortar lo que estás dibujando |
 | `D` | **Descargar calles** de todo lo que se ve en el mapa |

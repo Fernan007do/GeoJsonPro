@@ -57,7 +57,7 @@ export function mountMap(container: HTMLElement): () => void {
   map.on('load', () => {
     addLayers(map);
     const draw = setupDraw(map);
-    disposers.push(...bindData(map), bindDraw(map, draw), bindClicks(map), bindSpacePan(map));
+    disposers.push(...bindData(map), bindDraw(map, draw), bindClicks(map), bindSpacePan(map), bindBoxSelect(map));
   });
 
   return () => {
@@ -402,7 +402,7 @@ function nearEditing(map: MLMap, e: MapMouseEvent): boolean {
 
 function bindClicks(map: MLMap): () => void {
   const onClick = (e: MapMouseEvent) => {
-    if (spaceDown) return;
+    if (spaceDown || Date.now() < suppressClickUntil) return;
     const t = tool.value;
     if (t === 'block') {
       void createBlockAt([e.lngLat.lng, e.lngLat.lat]);
@@ -512,3 +512,82 @@ function bindSpacePan(map: MLMap): () => void {
     window.removeEventListener('blur', end);
   };
 }
+
+/**
+ * Selección con cuadro: Shift + arrastrar con la herramienta Seleccionar.
+ * Suma a la selección los polígonos que toque el cuadro.
+ */
+function bindBoxSelect(map: MLMap): () => void {
+  const container = map.getCanvasContainer();
+  let start: { x: number; y: number } | null = null;
+  let box: HTMLDivElement | null = null;
+  let dragPanWasEnabled = true;
+
+  const pos = (e: PointerEvent) => {
+    const r = container.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+
+  const onDown = (e: PointerEvent) => {
+    if (tool.value !== 'select' || !e.shiftKey || e.button !== 0 || spaceDown) return;
+    e.stopPropagation(); // que Terra Draw no lo tome como arrastrar un polígono
+    start = pos(e);
+    dragPanWasEnabled = map.dragPan.isEnabled();
+    map.dragPan.disable();
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const onMove = (e: PointerEvent) => {
+    if (!start) return;
+    const p = pos(e);
+    if (!box) {
+      if (Math.hypot(p.x - start.x, p.y - start.y) < 4) return;
+      box = document.createElement('div');
+      box.className = 'box-select';
+      container.appendChild(box);
+    }
+    box.style.left = `${Math.min(start.x, p.x)}px`;
+    box.style.top = `${Math.min(start.y, p.y)}px`;
+    box.style.width = `${Math.abs(p.x - start.x)}px`;
+    box.style.height = `${Math.abs(p.y - start.y)}px`;
+  };
+
+  const finish = (e?: PointerEvent) => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    if (dragPanWasEnabled) map.dragPan.enable();
+    if (start && box && e) {
+      const p = pos(e);
+      const hits = map.queryRenderedFeatures(
+        [
+          [Math.min(start.x, p.x), Math.min(start.y, p.y)],
+          [Math.max(start.x, p.x), Math.max(start.y, p.y)],
+        ],
+        // Solo polígonos: así "Borrar" no se lleva líneas de corte sin querer.
+        { layers: ['polys-fill'] },
+      );
+      const ids = new Set(selection.value);
+      for (const h of hits) {
+        const id = h.properties?._id as string | undefined;
+        if (id) ids.add(id);
+      }
+      selection.value = [...ids];
+      // Evitar que el clic que dispara el navegador al soltar cambie la selección.
+      suppressClickUntil = Date.now() + 300;
+    }
+    box?.remove();
+    box = null;
+    start = null;
+  };
+  const onUp = (e: PointerEvent) => finish(e);
+
+  container.addEventListener('pointerdown', onDown, true);
+  return () => {
+    finish();
+    container.removeEventListener('pointerdown', onDown, true);
+  };
+}
+
+/** Tras un cuadro de selección, ignorar el clic que llega al soltar el mouse. */
+let suppressClickUntil = 0;

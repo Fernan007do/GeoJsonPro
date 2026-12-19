@@ -76,6 +76,7 @@ function PropertiesPanel() {
             <tr><td><kbd>U</kbd></td><td>Unir seleccionados</td></tr>
             <tr><td><kbd>Supr</kbd></td><td>Borrar seleccionados</td></tr>
             <tr><td><kbd>Shift</kbd>+clic</td><td>Selección múltiple</td></tr>
+            <tr><td><kbd>Shift</kbd>+arrastrar</td><td>Seleccionar con un cuadro</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Seleccionar todos</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd></td><td>Deshacer / rehacer</td></tr>
             <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Exportar</td></tr>
