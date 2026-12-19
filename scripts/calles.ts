@@ -154,7 +154,7 @@ function aLocalidad(r: ResultadoNominatim, provincia?: string): LocalidadGeo {
       ? { type: 'Polygon', coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] }
       : (r.geojson as unknown as GeoJSON.Polygon | GeoJSON.MultiPolygon);
   return {
-    nombre: r.name,
+    nombre: r.name.replace(/^(municipio|municipalidad|comuna|localidad) de /i, ""),
     osm: `${r.osm_type[0]}${r.osm_id}`,
     bbox,
     ...(provincia ? { provincia } : {}),

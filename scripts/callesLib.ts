@@ -94,12 +94,17 @@ export function bboxDe(r: ResultadoNominatim): BBox {
  * que en OSM es solo un punto (`place=village`) también vale, salvo que ese
  * punto caiga dentro de un límite ya encontrado (es el mismo lugar).
  */
+/** Quita prefijos administrativos: «Municipio de Pampa del Indio» → «pampa del indio». */
+export function nombreBase(s: string): string {
+  return normalizar(s).replace(/^(municipio|municipalidad|comuna|localidad) de /, '');
+}
+
 export function candidatos(lista: ResultadoNominatim[], nombre: string, provincia?: string): ResultadoNominatim[] {
   const n = normalizar(nombre);
   const p = provincia ? normalizar(provincia) : null;
   const vistos = new Set<string>();
   const ok = lista.filter((r) => {
-    if (normalizar(r.name ?? '') !== n) return false;
+    if (normalizar(r.name ?? '') !== n && nombreBase(r.name ?? '') !== n) return false;
     if (esPoligono(r)) {
       if (r.addresstype && !TIPOS_LOCALIDAD.has(r.addresstype)) return false;
     } else if (r.geojson?.type === 'Point') {

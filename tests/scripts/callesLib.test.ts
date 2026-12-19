@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   candidatos,
+  nombreBase,
   nombreValido,
   normalizar,
   problemasDeZona,
@@ -58,6 +59,14 @@ describe('candidatos', () => {
     expect(candidatos([punto], 'Salsacate')).toEqual([punto]);
     const limite = r({ geojson: poly });
     expect(candidatos([punto, limite], 'Salsacate')).toEqual([limite]);
+  });
+
+  test('acepta «Municipio de X» como X (Pampa del Indio en OSM)', () => {
+    const muni = r({ geojson: poly, name: 'Municipio de Pampa del Indio', display_name: 'Municipio de Pampa del Indio, Departamento Libertador General San Martín, Chaco, Argentina' });
+    const barrio = r({ geojson: poly, name: 'Pampa del Indio', addresstype: 'city_district', display_name: 'Pampa del Indio, Municipio de Pampa del Indio, Chaco, Argentina' });
+    expect(candidatos([muni, barrio], 'Pampa del Indio', 'Chaco')).toEqual([muni]);
+    expect(nombreBase('Comuna de Las Rabonas')).toBe('las rabonas');
+    expect(nombreBase('Pueblo Italiano')).toBe('pueblo italiano');
   });
 });
 
