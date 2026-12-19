@@ -1,6 +1,36 @@
 {
   "zonas": [
     {
+      "id": "taninga",
+      "archivo": "taninga.geojson",
+      "bbox": [
+        -65.104908,
+        -31.370882,
+        -65.054908,
+        -31.320882
+      ],
+      "localidades": [
+        {
+          "nombre": "Taninga",
+          "osm": "n198436588",
+          "bbox": [
+            -65.0999079,
+            -31.3658821,
+            -65.0599079,
+            -31.3258821
+          ],
+          "provincia": "Córdoba",
+          "aproximada": true
+        }
+      ],
+      "generado": "2026-12-19T19:23:21.278Z",
+      "overture": "2026-12-16.0",
+      "vias": {
+        "osm": 125,
+        "overture": 0
+      }
+    },
+    {
       "id": "traslasierra",
       "archivo": "traslasierra.geojson",
       "bbox": [
