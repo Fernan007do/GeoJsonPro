@@ -68,13 +68,7 @@ export async function createBlockAt(click: [number, number]) {
     return;
   }
 
-  // Con capa de referencia (catastro), copiar el polígono en lugar de calcularlo.
-  const ref = p.reference?.features.find((f) => booleanPointInPolygon(click, f));
-  if (ref) {
-    addPolygon(ref.geometry, 'polígono de la capa de referencia');
-    return;
-  }
-
+  // La capa de referencia es solo visual: no interviene en el cálculo de la manzana.
   busy.value = 'Buscando las calles de la zona…';
   try {
     const geom = await computeBlock(click);

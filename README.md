@@ -54,8 +54,8 @@ nuevo y numera las manzanas solas.
 5. **Último recurso.** Si no hay calles locales para esa zona, pide a Overpass las calles
    alrededor del clic (más lento; avisa que conviene usar «Descargar calles»).
 
-Si hay una capa de referencia importada (Ajustes → Capa de referencia), el clic copia el
-polígono de esa capa en lugar de calcularlo.
+La capa de referencia (Ajustes → Capa de referencia) es solo visual: se puede mostrar u
+ocultar, pero no interviene al dibujar manzanas.
 
 La lógica geométrica está en `src/geo/` y `src/streets/faces.ts` como funciones puras, con
 tests en `tests/` que usan una respuesta real de Overpass de Mina Clavero (`tests/fixtures/`).

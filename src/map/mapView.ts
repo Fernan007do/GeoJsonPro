@@ -228,7 +228,11 @@ function bindData(map: MLMap): (() => void)[] {
     });
   });
   const d3 = effect(() => {
-    setSource(map, 'ref', project.value.reference ?? EMPTY);
+    const p = project.value;
+    setSource(map, 'ref', p.reference ?? EMPTY);
+    const vis = p.settings.showReference === false ? 'none' : 'visible';
+    map.setLayoutProperty('ref-fill', 'visibility', vis);
+    map.setLayoutProperty('ref-line', 'visibility', vis);
   });
   // Al abrir otro proyecto, encuadrar sus polígonos.
   let lastProjectId = '';

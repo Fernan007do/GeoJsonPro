@@ -37,6 +37,8 @@ export interface ProjectSettings {
   /** Numerar automáticamente `manzana` dentro del territorio activo. */
   autoNumber: boolean;
   showBlockLabels: boolean;
+  /** Mostrar la capa de referencia (solo visual). Sin definir = visible. */
+  showReference?: boolean;
   cardSize: CardSize;
 }
 

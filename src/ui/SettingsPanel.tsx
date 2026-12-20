@@ -50,7 +50,7 @@ export function SettingsPanel() {
     try {
       const fc = parseReference(await file.text());
       project.value = { ...project.value, reference: fc, updatedAt: Date.now() };
-      toast(`Capa de referencia cargada: ${fc.features.length} polígonos. Con la herramienta Manzana, el clic copia estos polígonos.`, 'ok', 6000);
+      toast(`Capa de referencia cargada: ${fc.features.length} polígonos. Es solo visual: las manzanas se siguen dibujando en tu capa.`, 'ok', 6000);
       fitBBox(turfBbox(fc));
     } catch (err) {
       toast(err instanceof ImportError ? err.message : `No se pudo leer: ${(err as Error).message}`, 'error');
@@ -168,6 +168,15 @@ export function SettingsPanel() {
 
       <h4>Capa de referencia</h4>
       {p.reference ? (
+        <>
+        <label class="check">
+          <input
+            type="checkbox"
+            checked={s.showReference !== false}
+            onChange={(e) => updateSettings({ showReference: (e.currentTarget as HTMLInputElement).checked })}
+          />
+          Mostrar capa de referencia
+        </label>
         <div class="row">
           <span>{p.reference.features.length} polígonos cargados</span>
           <button class="link" onClick={() => fitBBox(turfBbox(p.reference!))}>
@@ -182,10 +191,11 @@ export function SettingsPanel() {
             Quitar
           </button>
         </div>
+        </>
       ) : (
         <>
           <button onClick={() => refInput.current?.click()}>Importar capa de manzanas (GeoJSON)…</button>
-          <small>Por ejemplo, el catastro municipal. No se edita: con la herramienta Manzana, el clic copia sus polígonos.</small>
+          <small>Por ejemplo, el catastro municipal. Es solo una guía visual: no se edita ni interviene al dibujar manzanas.</small>
         </>
       )}
       <input ref={refInput} type="file" accept=".geojson,.json" hidden onChange={importRef} />
