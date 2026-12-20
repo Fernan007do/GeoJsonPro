@@ -5,13 +5,16 @@ import { TerraDraw, TerraDrawLineStringMode, TerraDrawPolygonMode, TerraDrawSele
 import { TerraDrawMapLibreGLAdapter } from 'terra-draw-maplibre-gl-adapter';
 import { effect, signal, untracked } from '@preact/signals';
 import { bbox as turfBbox, booleanPointInPolygon, pointToLineDistance, polygonToLine } from '@turf/turf';
-import type { Feature, FeatureCollection, LineString, Polygon } from 'geojson';
+import type { Feature, FeatureCollection, LineString, Polygon, Position } from 'geojson';
+import type { BBox } from '../geo/blockFromLines';
 import { territoryColor } from '../geo/colors';
+import { snapPoint } from '../geo/snap';
+import { zoneDiagnostics } from '../streets/zoneBlocks';
 import { labelPoint, territoryLabels } from '../geo/labels';
 import { roundGeometry } from '../geo/round';
-import { BLOCK_KEY, TERRITORY_KEY, type Project } from '../state/types';
+import { BLOCK_KEY, TERRITORY_KEY, snapMetersOf, type Project } from '../state/types';
 import { project, replaceGeometry, selection, tool, toast, type Tool } from '../state/store';
-import { addCutLineFromDrawing, addPolygonFromDrawing, createBlockAt } from './actions';
+import { addCutLineFromDrawing, addPolygonFromDrawing, createBlockAt, snapTargetsNear } from './actions';
 import { showStreets, STREET_COLORS, streetsLayerData, streetTooltip, type StreetProps } from '../streets/layer';
 import { zones } from '../streets/zones';
 
@@ -59,7 +62,16 @@ export function mountMap(container: HTMLElement): () => void {
   map.on('load', () => {
     addLayers(map);
     const draw = setupDraw(map);
-    disposers.push(...bindData(map), bindStreets(map), bindDraw(map, draw), bindClicks(map), bindSpacePan(map), bindBoxSelect(map));
+    disposers.push(
+      ...bindData(map),
+      bindStreets(map),
+      bindDraw(map, draw),
+      bindSnapDots(map, draw),
+      bindDiagnostics(map),
+      bindClicks(map),
+      bindSpacePan(map),
+      bindBoxSelect(map),
+    );
   });
 
   return () => {
@@ -143,6 +155,39 @@ function addLayers(map: MLMap) {
     source: 'cuts',
     filter: ['!', ['get', '_hidden']],
     paint: { 'line-color': '#000', 'line-width': 14, 'line-opacity': 0.01 },
+  });
+  // Modo diagnóstico: caras calculadas, cruces y puntas de las líneas de corte.
+  map.addSource('diag-faces', { type: 'geojson', data: EMPTY });
+  map.addSource('diag-points', { type: 'geojson', data: EMPTY });
+  map.addLayer({
+    id: 'diag-faces',
+    type: 'line',
+    source: 'diag-faces',
+    paint: { 'line-color': '#7048e8', 'line-width': 1.2, 'line-opacity': 0.85 },
+  });
+  map.addLayer({
+    id: 'diag-points',
+    type: 'circle',
+    source: 'diag-points',
+    paint: {
+      'circle-radius': ['match', ['get', 'tipo'], 'nodo', 3, 5],
+      'circle-color': ['match', ['get', 'tipo'], 'suelta', '#e03131', 'pegada', '#2f9e44', '#1971c2'],
+      'circle-stroke-color': '#fff',
+      'circle-stroke-width': 1.2,
+    },
+  });
+  // Mientras se dibuja una línea de corte: verde = la punta se pega, rojo = queda suelta.
+  map.addSource('snap-dots', { type: 'geojson', data: EMPTY });
+  map.addLayer({
+    id: 'snap-dots',
+    type: 'circle',
+    source: 'snap-dots',
+    paint: {
+      'circle-radius': 6,
+      'circle-color': ['case', ['get', 'pegada'], '#2f9e44', '#e03131'],
+      'circle-stroke-color': '#fff',
+      'circle-stroke-width': 2,
+    },
   });
   map.addLayer({
     id: 'labels-block',
@@ -436,6 +481,89 @@ function bindDraw(map: MLMap, draw: TerraDraw): () => void {
     const p = project.value;
     untracked(() => sync(t, sel, p));
   });
+}
+
+/**
+ * Con la herramienta Línea de corte: un punto en el cursor y otro en la
+ * primera punta de la línea que se está dibujando, verde si esa punta se va a
+ * pegar a una calle u otra línea de corte, rojo si quedaría suelta.
+ */
+function bindSnapDots(map: MLMap, draw: TerraDraw): () => void {
+  const dot = (p: Position) => {
+    const tol = snapMetersOf(project.value.settings);
+    const s = snapPoint(p, snapTargetsNear([p[0], p[1], p[0], p[1]], tol), tol);
+    return {
+      type: 'Feature' as const,
+      geometry: { type: 'Point' as const, coordinates: s ? s.point : p },
+      properties: { pegada: !!s },
+    };
+  };
+  const onMove = (e: MapMouseEvent) => {
+    if (tool.value !== 'cutline') return;
+    const drawing = draw.getSnapshot().find((f) => f.geometry.type === 'LineString');
+    const start = drawing ? (drawing.geometry as LineString).coordinates[0] : null;
+    setSource(map, 'snap-dots', {
+      type: 'FeatureCollection',
+      features: [...(start ? [dot(start)] : []), dot([e.lngLat.lng, e.lngLat.lat])],
+    });
+  };
+  const clear = () => setSource(map, 'snap-dots', EMPTY);
+  map.on('mousemove', onMove);
+  map.getCanvas().addEventListener('mouseleave', clear);
+  const dispose = effect(() => {
+    if (tool.value !== 'cutline') clear();
+  });
+  return () => {
+    map.off('mousemove', onMove);
+    map.getCanvas().removeEventListener('mouseleave', clear);
+    dispose();
+  };
+}
+
+/** Modo diagnóstico (Ajustes): caras calculadas, cruces y puntas sueltas de lo que se ve. */
+function bindDiagnostics(map: MLMap): () => void {
+  let seq = 0;
+  const refresh = () => {
+    const p = project.value;
+    const on = !!p.settings.diagnostics;
+    for (const id of ['diag-faces', 'diag-points']) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+    const mine = ++seq;
+    if (!on || map.getZoom() < 13) {
+      setSource(map, 'diag-faces', EMPTY);
+      setSource(map, 'diag-points', EMPTY);
+      return;
+    }
+    const b = map.getBounds();
+    const view: BBox = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+    void zoneDiagnostics(
+      view,
+      p.cutLines.map((c) => c.geometry.coordinates),
+      p.settings.highways,
+      snapMetersOf(p.settings),
+    ).then((d) => {
+      if (mine !== seq) return;
+      setSource(map, 'diag-faces', {
+        type: 'FeatureCollection',
+        features: d.faces.map((r) => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: r }, properties: {} })),
+      });
+      const pts = (list: Position[], tipo: string) =>
+        list.map((c) => ({ type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: c }, properties: { tipo } }));
+      setSource(map, 'diag-points', {
+        type: 'FeatureCollection',
+        features: [...pts(d.diag.nodos, 'nodo'), ...pts(d.diag.pegadas, 'pegada'), ...pts(d.diag.sueltas, 'suelta')],
+      });
+    });
+  };
+  map.on('moveend', refresh);
+  const dispose = effect(() => {
+    void project.value;
+    void zones.value;
+    untracked(refresh);
+  });
+  return () => {
+    map.off('moveend', refresh);
+    dispose();
+  };
 }
 
 // ---------------- Clics ----------------

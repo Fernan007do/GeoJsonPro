@@ -4,6 +4,7 @@ import { reapplyBlocks } from '../map/actions';
 import { fitBBox } from '../map/mapView';
 import { ALL_HIGHWAYS, DEFAULT_HIGHWAYS } from '../services/overpassParse';
 import { busy, project, toast, updateSettings } from '../state/store';
+import { snapMetersOf } from '../state/types';
 import { bbox as turfBbox } from '@turf/turf';
 import { EditableInput } from './EditableInput';
 import { PublishLocality } from './PublishLocality';
@@ -118,6 +119,22 @@ export function SettingsPanel() {
         />
         m
       </label>
+      <label class="field inline">
+        Pegar puntas de líneas de corte a menos de
+        <input
+          type="number"
+          min="0"
+          max="50"
+          step="1"
+          value={snapMetersOf(s)}
+          onChange={(e) => {
+            const v = num(e, 0, 50);
+            if (v !== null) updateSettings({ cutSnapMeters: v });
+          }}
+        />
+        m
+      </label>
+      <small>Al dibujar, la punta se pega a la calle u otra línea de corte más cercana; al calcular, se prolonga hasta tocarla.</small>
       <button class="reapply" onClick={reapplyBlocks} disabled={!!busy.value}>
         Aplicar a todas las manzanas dibujadas
       </button>
@@ -165,6 +182,18 @@ export function SettingsPanel() {
         />
         Mostrar números de manzana
       </label>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={!!s.diagnostics}
+          onChange={(e) => updateSettings({ diagnostics: (e.currentTarget as HTMLInputElement).checked })}
+        />
+        Modo diagnóstico
+      </label>
+      <small>
+        Dibuja las caras que calcula la herramienta Manzana (violeta), los cruces de las líneas de corte (azul) y sus
+        puntas: verde si se pegan, roja si quedan sueltas. Sirve para ver por qué una manzana no cierra.
+      </small>
 
       <h4>Capa de referencia</h4>
       {p.reference ? (

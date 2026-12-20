@@ -163,6 +163,29 @@ export function closestOnSegment(p: XY, a: XY, b: XY): { point: XY; dist: number
 }
 
 /**
+ * Punto más cercano a `p` sobre cualquiera de las líneas. `skip(li, si)` permite
+ * ignorar segmentos (por ejemplo, el propio segmento extremo de la línea).
+ */
+export function nearestOnLines(
+  p: XY,
+  lines: XY[][],
+  skip?: (lineIndex: number, segIndex: number) => boolean,
+): { point: XY; dist: number } | null {
+  let best: { point: XY; dist: number } | null = null;
+  lines.forEach((l, li) => {
+    for (let i = 0; i + 1 < l.length; i++) {
+      if (skip?.(li, i)) continue;
+      const c = closestOnSegment(p, l[i], l[i + 1]);
+      if (!best || c.dist < best.dist) best = c;
+    }
+  });
+  return best;
+}
+
+/** Tolerancia de enganche de los proyectos que no la configuraron (la de siempre). */
+export const LEGACY_SNAP_METERS = 12;
+
+/**
  * Las líneas de corte dibujadas a mano suelen quedar cortas o pasarse apenas.
  * Si un extremo queda a menos de `tolerance` metros de otra línea, se lo
  * prolonga hasta cruzarla (con un pequeño sobrepaso que luego se poda).
@@ -175,19 +198,9 @@ export function extendDangles(targets: XY[][], others: XY[][], tolerance: number
     const selfIndex = others.length + li;
     for (const end of ['start', 'end'] as const) {
       const p = end === 'start' ? out[0] : out[out.length - 1];
-      let best: { point: XY; dist: number } | null = null;
-      all.forEach((other, oi) => {
-        for (let i = 0; i + 1 < other.length; i++) {
-          // No engancharse con el propio segmento extremo.
-          if (oi === selfIndex) {
-            const segIdxEnd = end === 'start' ? 0 : other.length - 2;
-            if (Math.abs(i - segIdxEnd) <= 0) continue;
-          }
-          const c = closestOnSegment(p, other[i], other[i + 1]);
-          if (!best || c.dist < best.dist) best = c;
-        }
-      });
-      const b = best as { point: XY; dist: number } | null;
+      // No engancharse con el propio segmento extremo.
+      const endSeg = end === 'start' ? 0 : line.length - 2;
+      const b = nearestOnLines(p, all, (li, si) => li === selfIndex && si === endSeg);
       if (!b || b.dist > tolerance || b.dist < 1e-6) continue;
       const dx = b.point[0] - p[0];
       const dy = b.point[1] - p[1];

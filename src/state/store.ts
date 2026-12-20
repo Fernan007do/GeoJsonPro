@@ -1,4 +1,5 @@
 import { computed, effect, signal } from '@preact/signals';
+import { LEGACY_SNAP_METERS } from '../geo/noding';
 import { kv } from '../persistence/kv';
 import {
   BLOCK_KEY,
@@ -26,12 +27,18 @@ export const loaded = signal(false);
 export type ToastKind = 'info' | 'ok' | 'warn' | 'error';
 export const toasts = signal<{ id: number; kind: ToastKind; text: string }[]>([]);
 let toastSeq = 0;
+const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 export function toast(text: string, kind: ToastKind = 'info', ms = kind === 'error' ? 15000 : kind === 'warn' ? 10000 : 3500) {
-  const id = ++toastSeq;
-  toasts.value = [...toasts.value, { id, kind, text }];
-  setTimeout(() => dismissToast(id), ms);
+  // Si el mismo aviso ya está a la vista, no apilar otro: reiniciar su tiempo.
+  const same = toasts.value.find((t) => t.text === text && t.kind === kind);
+  const id = same?.id ?? ++toastSeq;
+  if (same) clearTimeout(toastTimers.get(id));
+  else toasts.value = [...toasts.value, { id, kind, text }];
+  toastTimers.set(id, setTimeout(() => dismissToast(id), ms));
 }
 export function dismissToast(id: number) {
+  clearTimeout(toastTimers.get(id));
+  toastTimers.delete(id);
   toasts.value = toasts.value.filter((t) => t.id !== id);
 }
 
@@ -217,6 +224,8 @@ function withDefaults(p: Project): Project {
     if (settings.shrinkMeters === 5) settings.shrinkMeters = 2;
     settings.v = 2;
   }
+  // Proyectos de antes del ajuste: mantener los 12 m con que se engancharon sus líneas de corte.
+  if (p.settings && p.settings.cutSnapMeters === undefined) settings.cutSnapMeters = LEGACY_SNAP_METERS;
   return { ...p, cutLines: p.cutLines ?? [], reference: p.reference ?? null, settings };
 }
 

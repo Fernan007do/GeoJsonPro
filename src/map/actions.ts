@@ -6,7 +6,8 @@ import { mergePolygons, sameBlock, subtractExisting } from '../geo/ops';
 import { labelPoint } from '../geo/labels';
 import { roundGeometry } from '../geo/round';
 import { downloadZone, fetchLinesAround, OverpassError } from '../services/overpass';
-import { blockFromZones, prewarm, zoneBase } from '../streets/zoneBlocks';
+import { blockFromZones, loadedStreetsNear, prewarm, zoneBase } from '../streets/zoneBlocks';
+import { snapCutEnds } from '../geo/snap';
 import { loadZones, publishedCovering, saveDownloadedZone, ZoneError } from '../streets/zones';
 import {
   addCutLine,
@@ -20,7 +21,7 @@ import {
   toast,
   tool,
 } from '../state/store';
-import { TERRITORY_KEY, newId, type PolyFeature, type Props } from '../state/types';
+import { TERRITORY_KEY, newId, snapMetersOf, type PolyFeature, type Props } from '../state/types';
 import { fitBBox, getMap } from './mapView';
 
 /** Margen de búsqueda alrededor de la celda (grados): ~330 m y luego ~880 m. */
@@ -52,8 +53,31 @@ export function addPolygonFromDrawing(geom: Polygon) {
   addPolygon(geom, 'polígono');
 }
 
+/** Calles cargadas y líneas de corte cerca de un recuadro (para pegar puntas). */
+export function snapTargetsNear(b: BBox, tol: number): number[][][] {
+  const dLat = (tol * 2) / 111_320;
+  const dLon = dLat / Math.cos((((b[1] + b[3]) / 2) * Math.PI) / 180);
+  return [
+    ...loadedStreetsNear([b[0] - dLon, b[1] - dLat, b[2] + dLon, b[3] + dLat]),
+    ...project.value.cutLines.map((c) => c.geometry.coordinates),
+  ];
+}
+
 export function addCutLineFromDrawing(geom: LineString) {
-  addCutLine({ type: 'Feature', id: newId(), properties: {}, geometry: roundGeometry(geom) });
+  // Pegar cada punta a la calle u otra línea de corte cercana.
+  const tol = snapMetersOf(project.value.settings);
+  const others = snapTargetsNear(turfBbox(geom) as BBox, tol);
+  const { line, ends } = snapCutEnds(geom.coordinates, others, tol);
+  addCutLine({ type: 'Feature', id: newId(), properties: {}, geometry: roundGeometry({ ...geom, coordinates: line }) });
+  const loose = ends.filter((x) => x === 'suelta').length;
+  if (loose > 0)
+    toast(
+      loose === 2
+        ? `Las dos puntas de la línea quedaron sueltas (a más de ${tol} m de una calle u otra línea de corte): así no cierra ninguna manzana.`
+        : `Una punta de la línea quedó suelta (a más de ${tol} m de una calle u otra línea de corte). Si tenía que cerrar una manzana, acercala.`,
+      'info',
+      6000,
+    );
 }
 
 /** Herramienta Manzana: clic dentro de una manzana → polígono que la contornea. */
@@ -96,7 +120,7 @@ async function blockFromOverpass(cutLines: number[][][], opts: FinishOptions, qu
   let r: BlockResult = { ok: false, reason: 'no-face' };
   for (let i = 0; i < MARGINS.length; i++) {
     const data = await fetchLinesAround(opts.click[0], opts.click[1], MARGINS[i], s.highways, (msg) => (busy.value = msg));
-    r = blockFromLines({ ...opts, lines: data.lines, cutLines, dataBBox: data.bbox });
+    r = blockFromLines({ ...opts, lines: data.lines, cutLines, dataBBox: data.bbox, cutLineSnapMeters: snapMetersOf(s) });
     if (r.ok || r.reason === 'too-small') return r;
     if (!quiet && i < MARGINS.length - 1) busy.value = 'Ampliando la búsqueda…';
   }
@@ -114,7 +138,7 @@ async function computeBlock(click: [number, number], quiet = false): Promise<Pol
     simplifyMeters: s.simplifyMeters,
   };
   // Primero, las calles locales (archivo publicado o «Descargar calles»).
-  const r = (await blockFromZones(cutLines, s.highways, opts, (msg) => (busy.value = msg))) ?? (await blockFromOverpass(cutLines, opts, quiet));
+  const r = (await blockFromZones(cutLines, s.highways, opts, snapMetersOf(s), (msg) => (busy.value = msg))) ?? (await blockFromOverpass(cutLines, opts, quiet));
   if (r.ok) {
     if (!quiet && r.faceAreaM2 > HUGE_BLOCK_M2) {
       toast(
@@ -234,7 +258,8 @@ export async function initStreets() {
   if (changed.length)
     toast(`Se actualizaron las calles de ${changed.map((z) => z.nombre).join(', ')}: las manzanas nuevas usan los datos nuevos.`, 'info', 6000);
   effect(() => {
-    if (tool.value !== 'block') return;
+    // También con Línea de corte: para poder pegar sus puntas a las calles.
+    if (tool.value !== 'block' && tool.value !== 'cutline') return;
     const view = visibleBBox();
     if (view) prewarm(view, project.value.settings.highways);
   });

@@ -45,8 +45,14 @@ nuevo y numera las manzanas solas.
    vías del tren, ríos y arroyos, y arma todas las caras cerradas (en un Web Worker). El
    resultado se guarda en el navegador (IndexedDB) y se recalcula solo si cambian las calles
    (la fecha del `index.json` o una descarga nueva) o los tipos de calle elegidos en Ajustes.
-3. **Líneas de corte.** Se aplican encima: se recalculan solo las caras que toca cada línea,
-   con las calles reales de ese sector.
+3. **Líneas de corte.** Se aplican encima, por sectores: el recuadro de cada línea más un
+   margen proporcional a su largo, con las calles reales de ese sector. Parten caras
+   existentes y también cierran caras nuevas donde las calles solas no cerraban (calles sin
+   salida unidas con líneas de corte). Las puntas a menos de la tolerancia de enganche
+   (Ajustes; 8 m en proyectos nuevos, 12 m en los anteriores) se pegan al dibujar y se
+   prolongan hasta la calle al calcular. Si el clic no cae en ninguna cara, se recalcula la
+   zona completa antes de dar el error. El modo diagnóstico (Ajustes) dibuja las caras,
+   los cruces y las puntas sueltas.
 4. **Clic.** Con un índice espacial (flatbush) toma la cara más chica que contiene el clic,
    la encoge (2 m por defecto desde las calles y 1 m desde las líneas de corte; los dos se
    ajustan en Ajustes) y la simplifica. Si cambiás esos valores, «Aplicar a todas las manzanas

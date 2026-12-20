@@ -1,4 +1,5 @@
 import type { Feature, FeatureCollection, LineString, MultiPolygon, Polygon } from 'geojson';
+import { LEGACY_SNAP_METERS } from '../geo/noding';
 import { DEFAULT_HIGHWAYS } from '../services/overpassParse';
 
 export type Props = Record<string, string>;
@@ -39,6 +40,13 @@ export interface ProjectSettings {
   showBlockLabels: boolean;
   /** Mostrar la capa de referencia (solo visual). Sin definir = visible. */
   showReference?: boolean;
+  /**
+   * Distancia (m) hasta la que se pega la punta de una línea de corte a la
+   * calle u otra línea. Sin definir = 12 m (proyectos anteriores a este ajuste).
+   */
+  cutSnapMeters?: number;
+  /** Modo diagnóstico: dibujar caras calculadas, cruces y puntas sueltas. */
+  diagnostics?: boolean;
   cardSize: CardSize;
 }
 
@@ -70,8 +78,14 @@ export function defaultSettings(): ProjectSettings {
     activeTerritory: '',
     autoNumber: true,
     showBlockLabels: false,
+    cutSnapMeters: 8,
     cardSize: 'A5-landscape',
   };
+}
+
+/** Tolerancia de enganche de las líneas de corte del proyecto. */
+export function snapMetersOf(s: ProjectSettings): number {
+  return s.cutSnapMeters ?? LEGACY_SNAP_METERS;
 }
 
 export function newId(): string {
