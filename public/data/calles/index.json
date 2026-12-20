@@ -1,6 +1,35 @@
 {
   "zonas": [
     {
+      "id": "ambul",
+      "archivo": "ambul.geojson",
+      "bbox": [
+        -65.068631,
+        -31.498063,
+        -65.045757,
+        -31.475023
+      ],
+      "localidades": [
+        {
+          "nombre": "Ambul",
+          "osm": "r9397241",
+          "bbox": [
+            -65.0636315,
+            -31.4930634,
+            -65.0507569,
+            -31.480023
+          ],
+          "provincia": "Córdoba"
+        }
+      ],
+      "generado": "2026-12-20T16:23:16.200Z",
+      "overture": "2026-12-16.0",
+      "vias": {
+        "osm": 57,
+        "overture": 8
+      }
+    },
+    {
       "id": "taninga",
       "archivo": "taninga.geojson",
       "bbox": [
